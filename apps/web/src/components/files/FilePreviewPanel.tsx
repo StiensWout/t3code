@@ -1824,7 +1824,7 @@ function FilePreviewPanelContent({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               alt={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview
@@ -1997,10 +1997,10 @@ function FilePreviewPanelContent({
                 }}
                 answersPanelFind={!previewPath}
                 workspaceMutationId={workspaceMutationId}
-                {...(previewPath && !isMedia
+                {...(previewPath && !isVideo && !isAudio
                   ? {
                       onRefreshSelectedFile: () => {
-                        if (!isDocument && !isPdf) file.refresh();
+                        if (!isDocument && !isPdf && !isImage) file.refresh();
                         setFileRefreshRevision((value) => value + 1);
                       },
                     }
