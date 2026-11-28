@@ -370,9 +370,11 @@ export async function openDocument(
             ["table:table-cell", "table:covered-table-cell"].includes(child.name),
           )) {
             const count = repeat(cell.attrs["table:number-columns-repeated"], 1024);
-            const visibleCount =
-              count - hiddenColumns.slice(column, column + count).filter(Boolean).length;
-            column += count;
+            const end = column + count;
+            const visibilityEnd = Math.min(end, hiddenColumns.length);
+            let visibleCount = count;
+            for (let i = column; i < visibilityEnd; i++) if (hiddenColumns[i]) visibleCount--;
+            column = end;
             if (!visibleCount) continue;
             const value =
               cell.name === "table:covered-table-cell"
