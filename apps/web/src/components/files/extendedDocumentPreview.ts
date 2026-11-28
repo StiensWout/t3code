@@ -369,6 +369,13 @@ export async function openDocument(
           for (const cell of row.children.filter((child) =>
             ["table:table-cell", "table:covered-table-cell"].includes(child.name),
           )) {
+            const count = repeat(cell.attrs["table:number-columns-repeated"], 1024);
+            const end = column + count;
+            let visibleCount = count;
+            for (; column < Math.min(end, hiddenColumns.length); column++)
+              if (hiddenColumns[column]) visibleCount--;
+            column = end;
+            if (!visibleCount) continue;
             const value =
               cell.name === "table:covered-table-cell"
                 ? ""
@@ -379,13 +386,11 @@ export async function openDocument(
                   cell.attrs["office:boolean-value"] ||
                   cell.attrs["office:string-value"] ||
                   "";
-            const count = repeat(cell.attrs["table:number-columns-repeated"], 1024);
-            if (value && cells.length + count > TABLE_PREVIEW_MAX_COLUMNS) truncated = true;
-            for (let i = 0; i < count && cells.length < TABLE_PREVIEW_MAX_COLUMNS; i++) {
+            if (value && cells.length + visibleCount > TABLE_PREVIEW_MAX_COLUMNS) truncated = true;
+            for (let i = 0; i < visibleCount && cells.length < TABLE_PREVIEW_MAX_COLUMNS; i++) {
               if (value.length > 10_000) throw new PreviewError({ code: "ods-cell-too-large" });
-              if (!hiddenColumns[column + i]) cells.push(value);
+              cells.push(value);
             }
-            column += count;
           }
           while (cells.at(-1) === "") cells.pop();
           const count = Math.min(sourceRow - firstRow, TABLE_PREVIEW_MAX_ROWS + 1);
