@@ -1752,7 +1752,18 @@ const make = Effect.gen(function* () {
               threadId,
               runId,
             );
-          }).pipe(Effect.onError(() => releasePreparation(input.commandId)));
+          }).pipe(
+            Effect.onError((cause) => {
+              const release = releasePreparation(input.commandId);
+              if (runId === null) return release;
+              // The run is already durable, even if the reads needed to schedule it fail.
+              return failPreparedRun(input, threadId, runId, Cause.squash(cause)).pipe(
+                Effect.ensuring(release),
+                Effect.forkIn(preparationScope),
+                Effect.asVoid,
+              );
+            }),
+          );
         }
         const projection = yield* threads
           .getThreadProjection(threadId)
