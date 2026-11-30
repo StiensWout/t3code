@@ -271,6 +271,19 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (wait !== undefined) yield* seeTurn(wait);
   });
 
+  const submitSaved = Effect.fn("WorkflowEngine.submitSaved")(function* (
+    row: WorkflowStore.RunRow,
+  ) {
+    const engine = byTag.get(row.engine_tag);
+    if (row.ended_at !== null || engine === undefined || row.input_json === null) return;
+    yield* withEngine(
+      engine.execute(
+        { idempotencyKey: row.idempotency_key, input: WorkflowStore.jsonValue(row.input_json) },
+        { discard: true },
+      ),
+    );
+  });
+
   const start: Workflows["Service"]["start"] = Effect.fn("Workflows.start")(
     function* (name, input, options) {
       // A parent written against one version of a child must not get another one's payload.
@@ -301,18 +314,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         }
         // A start cut off between its row and the engine left a run nothing executes. Executing
         // one the engine has is a no-op.
-        const its = byTag.get(earlier.engine_tag);
-        if (earlier.ended_at === null && its !== undefined && earlier.input_json !== null) {
-          yield* withEngine(
-            its.execute(
-              {
-                idempotencyKey: earlier.idempotency_key,
-                input: WorkflowStore.jsonValue(earlier.input_json),
-              },
-              { discard: true },
-            ),
-          );
-        }
+        yield* submitSaved(earlier);
         return { runId: earlier.run_id };
       });
       const earlier = yield* store.runByKey(name, options.idempotencyKey);
@@ -878,16 +880,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* prune(at);
   }).pipe(Effect.withSpan("Workflows.sweep"));
 
-  // With nothing registered there is nothing to resume, end or start: only history to read.
-  if (registered.length > 0) {
-    yield* sweep.pipe(
-      Effect.catchCause((cause) => Effect.logWarning("Workflow sweep failed", cause)),
-      Effect.andThen(Effect.sleep(SWEEP_EVERY)),
-      Effect.forever,
-      Effect.forkScoped,
-    );
-  }
-
   const questions = Effect.flatMap(store.requests, (waits) =>
     Effect.forEach(
       waits.filter((wait) => wait.request_json !== null),
@@ -1288,6 +1280,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }));
     }),
   };
+
+  // With nothing registered there is nothing to resume, end or start: only history to read.
+  if (registered.length > 0) {
+    // Recover starts before exposing the service, so they cannot race a live start or cancel.
+    // The engine deduplicates submissions, and an invoked child's parent owns its durable start.
+    for (const row of yield* store.everyRun("running")) {
+      if (row.parent_run_id === null) yield* submitSaved(row);
+    }
+    yield* sweep.pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Workflow sweep failed", cause)),
+      Effect.andThen(Effect.sleep(SWEEP_EVERY)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
 
   return Workflows.of({
     start,
