@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { expect } from "vite-plus/test";
 
 import { checkTriggers, daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
@@ -1083,6 +1084,56 @@ const status =
   (...statuses: ReadonlyArray<WorkflowRunStatus>) =>
   (run: WorkflowRun) =>
     statuses.includes(run.status);
+
+it.effect("recovers a manual run whose start was cut short after saving it", () =>
+  Effect.gen(function* () {
+    let first = true;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) => ({
+        ...real,
+        runStarted: (run) =>
+          Effect.andThen(
+            real.runStarted(run),
+            Effect.suspend(() => {
+              if (!first) return Effect.void;
+              first = false;
+              return Effect.die("server stopped before submitting the workflow");
+            }),
+          ),
+      })),
+    );
+    const { boot, database } = yield* harness(store);
+    const definition = workflow("manual-start", { version: 1, payload: Schema.Struct({}) }, () =>
+      invoke("kid", kid, { mode: "finish" }),
+    );
+    const runId = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const start = workflows.start("manual-start", {}, { idempotencyKey: "one" });
+        const result = yield* Effect.exit(start);
+        assert(Exit.isFailure(result));
+        assert.equal(Cause.squash(result.cause), "server stopped before submitting the workflow");
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        assert.isEmpty(yield* sql`SELECT 1 FROM cluster_messages`);
+        yield* sql`CREATE TRIGGER fail_recovery BEFORE INSERT ON cluster_messages BEGIN SELECT RAISE(FAIL, 'temporary submission failure'); END`;
+        return (yield* workflows.list({}))[0]!.runId;
+      }),
+      [definition],
+    );
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        yield* sql`DROP TRIGGER fail_recovery`;
+        yield* workflows.sweep;
+        yield* workflows.waitFor(runId, status("completed")).pipe(Effect.timeoutOption("1 minute"));
+        expect((yield* workflows.get(runId)).run.status).toBe("completed");
+      }),
+      [definition, kid],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
 
 it.effect("a paused run with an infinite retry delay stays readable and resumable", () =>
   Effect.gen(function* () {
