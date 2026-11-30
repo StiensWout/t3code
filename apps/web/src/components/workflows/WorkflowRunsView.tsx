@@ -1,4 +1,8 @@
-import { type EnvironmentId, type WorkflowRunSubject } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  WorkflowRequestError,
+  type WorkflowRunSubject,
+} from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { WorkflowIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
@@ -111,16 +115,24 @@ export function WorkflowRunsView({
   const m = useMessages();
   const [showSkipped, setShowSkipped] = useState(false);
   const snapshot = live.data;
+  const outsideList =
+    snapshot !== null &&
+    selectedRunId !== null &&
+    !snapshot.runs.some((run) => run.runId === selectedRunId);
+  const linked = useEnvironmentQuery(
+    outsideList
+      ? serverEnvironment.workflowRun({ environmentId, input: { runId: selectedRunId } })
+      : null,
+  );
   if (live.error) {
     return <WorkflowsEmpty title={gt("Could not load workflow runs")} description={live.error} />;
   }
-  if (!snapshot) {
-    return (
-      <p className="p-6 text-sm text-muted-foreground" role="status">
-        <T>Loading workflow runs…</T>
-      </p>
-    );
-  }
+  const loading = (
+    <p className="p-6 text-sm text-muted-foreground" role="status">
+      <T>Loading workflow runs…</T>
+    </p>
+  );
+  if (!snapshot) return loading;
   // A broken file is said even where nothing has run, or its workflows would just seem missing.
   const problemAlert =
     snapshot.definition?.problem == null ? null : (
@@ -167,11 +179,16 @@ export function WorkflowRunsView({
       }
     />
   );
-  // A link to a run says it is not here, even where nothing has run at all.
-  if (snapshot.runs.length === 0 && snapshot.workflows.length === 0 && selectedRunId !== null) {
-    return withProblem(notHere);
-  }
-  if (snapshot.runs.length === 0 && snapshot.workflows.length === 0) {
+  const unresolvedRun =
+    linked.error === null ? (
+      loading
+    ) : Schema.is(WorkflowRequestError)(linked.failure) ? (
+      notHere
+    ) : (
+      <WorkflowsEmpty title={gt("Could not load workflow runs")} description={linked.error} />
+    );
+  if (snapshot.runs.length === 0 && snapshot.workflows.length === 0 && linked.data === null) {
+    if (selectedRunId !== null) return withProblem(unresolvedRun);
     return withProblem(
       <WorkflowsEmpty
         title={gt("No workflow runs yet")}
@@ -205,7 +222,9 @@ export function WorkflowRunsView({
     (run) => run.runId === selectedRunId && run.status === "skipped",
   );
   const visible = listedWorkflowRuns(snapshot.runs, showSkipped || openedSkipped);
-  const groups = groupWorkflowRuns(snapshot.workflows, visible.runs, snapshot.questions);
+  // The live list is bounded. Keep a linked run in the view while its address is selected.
+  const runs = linked.data === null ? visible.runs : [...visible.runs, linked.data.run];
+  const groups = groupWorkflowRuns(snapshot.workflows, runs, snapshot.questions);
   const lists = workflowRunLists(groups);
   const all = allWorkflowRunNodes(groups);
   const section = groups.workflows.find((candidate) => candidate.name === workflow) ?? null;
@@ -435,7 +454,7 @@ export function WorkflowRunsView({
         >
           {shown === null ? (
             selectedRunId === null ? null : (
-              notHere
+              unresolvedRun
             )
           ) : (
             <WorkflowRunFeed
