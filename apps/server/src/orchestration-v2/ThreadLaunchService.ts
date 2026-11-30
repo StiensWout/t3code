@@ -1760,7 +1760,6 @@ const make = Effect.gen(function* () {
               return failPreparedRun(input, threadId, runId, Cause.squash(cause)).pipe(
                 Effect.ensuring(release),
                 Effect.forkIn(preparationScope),
-                Effect.asVoid,
               );
             }),
           );
