@@ -161,6 +161,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ),
     );
   const byTag = new Map(registered.map(([, engine]) => [engine._tag, engine] as const));
+  const recoveryPermit = yield* Semaphore.make(1);
+  // Undefined until the startup scan succeeds. Only its candidates need to be retried.
+  let pendingStarts: Set<string> | undefined = registered.length === 0 ? new Set() : undefined;
   const definitionByTag = new Map(
     registered.map(([definition]) => [engineTag(definition), definition] as const),
   );
@@ -340,35 +343,39 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // The row is written first, with who waits for it: the run's own first step writes the same
       // row without that, and whichever write lands first is the one that stays.
       const runId = yield* engine.executionId(payload);
-      yield* store.runStarted({
-        runId,
-        workflow: definition.name,
-        version: definition.version,
-        engineTag: engineTag(definition),
-        idempotencyKey: options.idempotencyKey,
-        input: payload.input,
-        parent: options.parent,
-      });
-      // The key is unique, so the row holding it is the run, even one another version started.
-      const holder = yield* store.runByKey(name, options.idempotencyKey);
-      if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
-      if (earlier === undefined && options.subject !== undefined) {
-        yield* subjectSet(store, runId, options.subject);
-      }
-      yield* withEngine(engine.execute(payload, { discard: true }));
-      if (options.parent !== undefined) {
-        // The key named a run that someone else started: it would never tell this parent.
-        const row = yield* store.run(runId);
-        if (
-          row?.parent_run_id !== options.parent.runId ||
-          row.parent_wait !== options.parent.wait
-        ) {
-          return yield* new WorkflowInputError({
-            problem: `Run ${runId} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
-          });
+      const submit = Effect.gen(function* () {
+        yield* store.runStarted({
+          runId,
+          workflow: definition.name,
+          version: definition.version,
+          engineTag: engineTag(definition),
+          idempotencyKey: options.idempotencyKey,
+          input: payload.input,
+          parent: options.parent,
+        });
+        // The key is unique, so the row holding it is the run, even one another version started.
+        const holder = yield* store.runByKey(name, options.idempotencyKey);
+        if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
+        if (earlier === undefined && options.subject !== undefined) {
+          yield* subjectSet(store, runId, options.subject);
         }
-      }
-      return { runId };
+        yield* withEngine(engine.execute(payload, { discard: true }));
+        if (options.parent !== undefined) {
+          // The key named a run that someone else started: it would never tell this parent.
+          const row = yield* store.run(runId);
+          if (
+            row?.parent_run_id !== options.parent.runId ||
+            row.parent_wait !== options.parent.wait
+          ) {
+            return yield* new WorkflowInputError({
+              problem: `Run ${runId} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
+            });
+          }
+        }
+        return { runId };
+      });
+      // A retry of the initial scan must not see a live start halfway through its handoff.
+      return yield* pendingStarts === undefined ? recoveryPermit.withPermits(1)(submit) : submit;
     },
   );
 
@@ -828,7 +835,41 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* store.pruneSkipped(kept, SKIPPED_PRUNE_BATCH);
   });
 
+  const recoverStarts = Effect.gen(function* () {
+    if (pendingStarts?.size === 0) return;
+    const pending = yield* Effect.gen(function* () {
+      return (pendingStarts ??= new Set(
+        (yield* store.everyRun("running"))
+          .filter((row) => row.parent_run_id === null)
+          .map((row) => row.run_id),
+      ));
+    }).pipe(recoveryPermit.withPermits(1));
+    for (const runId of pending) {
+      yield* Effect.gen(function* () {
+        if (!pending.has(runId)) return;
+        const row = yield* store.run(runId);
+        if (row?.status === "running") yield* submitSaved(row);
+        pending.delete(runId);
+      }).pipe(
+        recoveryPermit.withPermits(1),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.logWarning("A workflow start could not be recovered", cause).pipe(
+              Effect.annotateLogs({ runId }),
+            ),
+        ),
+      );
+    }
+  }).pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterrupts(cause),
+      (cause) => Effect.logWarning("Workflow start recovery failed", cause),
+    ),
+  );
+
   const sweep: Workflows["Service"]["sweep"] = Effect.gen(function* () {
+    yield* recoverStarts;
     for (const wait of yield* store.waitsPastDeadline) {
       const woke = { expired: true, value: null };
       if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wake(wait, woke);
@@ -1207,8 +1248,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   // Cancels under way, whose slow part the sweep must not take for one cut short.
   const cancelling = new Set<string>();
-  const recoveryPermit = yield* Semaphore.make(1);
-  let recoveringStarts = registered.length > 0;
   const cancel: Workflows["Service"]["cancel"] = Effect.fn("Workflows.cancel")(
     function* (runId, reason) {
       const row = yield* requireRun(runId);
@@ -1226,7 +1265,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             if (engine !== undefined) yield* withEngine(engine.interrupt(runId));
             return threads;
           });
-          const running = yield* recoveringStarts
+          const running = yield* pendingStarts === undefined || pendingStarts.has(runId)
             ? recoveryPermit.withPermits(1)(markCancelled)
             : markCancelled;
           if (running === undefined) return;
@@ -1291,27 +1330,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   // With nothing registered there is nothing to resume, end or start: only history to read.
   if (registered.length > 0) {
-    yield* Effect.gen(function* () {
-      for (const { run_id, parent_run_id } of yield* store.everyRun("running")) {
-        if (parent_run_id !== null) continue;
-        // A workflow started during recovery can cancel another candidate. Read its current
-        // status while holding the same permit as the cancellation write and interrupt.
-        yield* Effect.gen(function* () {
-          const row = yield* store.run(run_id);
-          if (row?.status === "running") yield* submitSaved(row);
-        }).pipe(
-          recoveryPermit.withPermits(1),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("A workflow start could not be recovered", cause).pipe(
-              Effect.annotateLogs({ runId: run_id }),
-            ),
-          ),
-        );
-      }
-    }).pipe(
-      Effect.catchCause((cause) => Effect.logWarning("Workflow start recovery failed", cause)),
-    );
-    recoveringStarts = false;
+    yield* recoverStarts;
     yield* sweep.pipe(
       Effect.catchCause((cause) => Effect.logWarning("Workflow sweep failed", cause)),
       Effect.andThen(Effect.sleep(SWEEP_EVERY)),
