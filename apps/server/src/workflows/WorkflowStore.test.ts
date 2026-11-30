@@ -947,7 +947,7 @@ it.effect("runsWhere keyPrefix matches keys whose next character is the highest 
   ),
 );
 
-it.effect("a run waiting on you is listed however many runs started after it", () =>
+it.effect("unfinished runs are listed however many runs started after them", () =>
   withStore(
     Effect.gen(function* () {
       const store = yield* WorkflowStore.WorkflowStore;
@@ -973,6 +973,9 @@ it.effect("a run waiting on you is listed however many runs started after it", (
         watchJson: null,
         deadline: null,
       });
+      yield* start("running");
+      yield* start("waiting");
+      yield* store.runStatus("waiting", "waiting", "waiting on a timer");
       yield* start("paused");
       yield* store.runPaused("paused", "gave up", true);
       for (let index = 0; index < 500; index++) {
@@ -988,6 +991,10 @@ it.effect("a run waiting on you is listed however many runs started after it", (
       const listed = new Set((yield* store.runs(undefined)).map((run) => run.run_id));
       assert.isTrue(listed.has("old"));
       assert.isTrue(listed.has("paused"));
+      assert.isTrue(listed.has("running"));
+      assert.isTrue(listed.has("waiting"));
+      yield* store.runEnded("running", "completed", null, null);
+      assert.isFalse((yield* store.runs(undefined)).some((run) => run.run_id === "running"));
     }),
   ),
 );

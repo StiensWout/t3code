@@ -186,7 +186,22 @@ export function WorkflowRunsView({
     ) : isWorkflowRequestError(linked.failure) ? (
       notHere
     ) : (
-      <WorkflowsEmpty title={gt("Could not load workflow runs")} description={linked.error} />
+      <WorkflowsEmpty
+        title={gt("Could not load workflow runs")}
+        description={
+          <>
+            <span>{linked.error}</span>
+            <span className="mt-2 flex justify-center gap-2">
+              <Button size="xs" variant="outline" onClick={linked.refresh}>
+                <T>Retry</T>
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => onSelect(null)}>
+                <T>Back to the runs</T>
+              </Button>
+            </span>
+          </>
+        }
+      />
     );
   if (snapshot.runs.length === 0 && snapshot.workflows.length === 0 && linked.data === null) {
     if (selectedRunId !== null) return withProblem(unresolvedRun);

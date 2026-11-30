@@ -388,6 +388,13 @@ describe("workflowRunRefreshKey", () => {
     const after = snapshot([ended, run("busy", { updatedAt: at(7) })]);
     expect(workflowRunRefreshKey(before, "old")).toBe(workflowRunRefreshKey(after, "old"));
     expect(workflowRunRefreshKey(before, "busy")).not.toBe(workflowRunRefreshKey(after, "busy"));
+    expect(workflowRunRefreshKey(before, "unlisted")).toBe(
+      workflowRunRefreshKey(after, "unlisted"),
+    );
+    // A formerly listed run that finishes outside the recent window still needs one last read.
+    expect(workflowRunRefreshKey(before, "busy")).not.toBe(
+      workflowRunRefreshKey(snapshot([ended]), "busy"),
+    );
   });
 });
 

@@ -401,19 +401,31 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
 
 /** One run, read from top to bottom: what each agent said, the question it asks, how it ended. */
 export function WorkflowRunRouteScreen({ route }: StaticScreenProps<WorkflowRunParams>) {
+  const { runId } = route.params;
   const environmentId = EnvironmentId.make(route.params.environmentId);
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
   const snapshot = live.data;
   const gt = useGT();
   const navigation = useNavigation();
+  const linked = useEnvironmentQuery(
+    snapshot !== null && !snapshot.runs.some((run) => run.runId === runId)
+      ? serverEnvironment.workflowRun({ environmentId, input: { runId } })
+      : null,
+  );
+  const linkedRun = linked.data?.run;
   const groups =
     snapshot === null
       ? null
-      : groupWorkflowRuns(snapshot.workflows, snapshot.runs, snapshot.questions);
+      : groupWorkflowRuns(
+          snapshot.workflows,
+          linkedRun === undefined ? snapshot.runs : [...snapshot.runs, linkedRun],
+          snapshot.questions,
+        );
   const node =
     groups === null
       ? undefined
-      : allWorkflowRunNodes(groups).find((candidate) => candidate.run.runId === route.params.runId);
+      : allWorkflowRunNodes(groups).find((candidate) => candidate.run.runId === runId);
+  const error = snapshot === null ? live.error : linked.error;
   return (
     <View className="flex-1 bg-screen">
       <AppBar
@@ -424,17 +436,11 @@ export function WorkflowRunRouteScreen({ route }: StaticScreenProps<WorkflowRunP
           if (navigation.canGoBack()) navigation.goBack();
         }}
       />
-      {snapshot === null ? (
+      {node === undefined ? (
         <EmptyState
           variant="plain"
-          title={live.error === null ? gt("Loading the run…") : gt("Could not load the run")}
-          detail={live.error ?? gt("One moment.")}
-        />
-      ) : node === undefined ? (
-        <EmptyState
-          variant="plain"
-          title={gt("This run is not in the list")}
-          detail={gt("It may be older than the runs this server still lists.")}
+          title={error === null ? gt("Loading the run…") : gt("Could not load the run")}
+          detail={error ?? gt("One moment.")}
         />
       ) : (
         <RunBody key={node.run.runId} environmentId={environmentId} node={node} />
