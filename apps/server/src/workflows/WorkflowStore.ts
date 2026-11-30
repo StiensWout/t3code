@@ -1471,9 +1471,11 @@ export const make = Effect.gen(function* () {
     runs: Effect.fn("WorkflowStore.runs")(function* (status) {
       return yield* (
         status === undefined
-          ? // Separate skipped runs so they cannot crowd out the recent list.
+          ? // Skipped runs are counted apart, so a trigger that skips most of what it brings does
+            // not push the runs that did something out of the list. Unfinished runs stay listed
+            // however old so their open detail can follow changes through the live list.
             // Keep the unfinished lookup separate so SQLite can use its partial index.
-            // Rowid keeps the newest runs when a burst shares one started_at.
+            // rowid breaks ties: of a burst of runs sharing one started_at, the newest are kept.
             sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM (
                 SELECT ${summaryColumns} FROM workflow_runs
