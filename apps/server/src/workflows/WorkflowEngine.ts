@@ -880,6 +880,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* prune(at);
   }).pipe(Effect.withSpan("Workflows.sweep"));
 
+  // With nothing registered there is nothing to resume, end or start: only history to read.
+  if (registered.length > 0) {
+    // Recover starts before exposing the service, so they cannot race a live start or cancel.
+    // The engine deduplicates submissions, and an invoked child's parent owns its durable start.
+    for (const row of yield* store.everyRun("running")) {
+      if (row.parent_run_id === null) yield* submitSaved(row);
+    }
+    yield* sweep.pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Workflow sweep failed", cause)),
+      Effect.andThen(Effect.sleep(SWEEP_EVERY)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
+
   const questions = Effect.flatMap(store.requests, (waits) =>
     Effect.forEach(
       waits.filter((wait) => wait.request_json !== null),
@@ -1280,21 +1295,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }));
     }),
   };
-
-  // With nothing registered there is nothing to resume, end or start: only history to read.
-  if (registered.length > 0) {
-    // Recover starts before exposing the service, so they cannot race a live start or cancel.
-    // The engine deduplicates submissions, and an invoked child's parent owns its durable start.
-    for (const row of yield* store.everyRun("running")) {
-      if (row.parent_run_id === null) yield* submitSaved(row);
-    }
-    yield* sweep.pipe(
-      Effect.catchCause((cause) => Effect.logWarning("Workflow sweep failed", cause)),
-      Effect.andThen(Effect.sleep(SWEEP_EVERY)),
-      Effect.forever,
-      Effect.forkScoped,
-    );
-  }
 
   return Workflows.of({
     start,
