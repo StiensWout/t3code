@@ -1474,6 +1474,7 @@ export const make = Effect.gen(function* () {
           ? // Skipped runs are counted apart, so a trigger that skips most of what it brings does
             // not push the runs that did something out of the list. Unfinished runs stay listed
             // however old so their open detail can follow changes through the live list.
+            // Keep the unfinished lookup separate so SQLite can use its partial index.
             // rowid breaks ties: of a burst of runs sharing one started_at, the newest are kept.
             sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM (
@@ -1489,7 +1490,10 @@ export const make = Effect.gen(function* () {
               )
               UNION
               SELECT ${summaryColumns} FROM workflow_runs
-              WHERE ended_at IS NULL OR run_id IN (
+              WHERE ended_at IS NULL
+              UNION
+              SELECT ${summaryColumns} FROM workflow_runs
+              WHERE run_id IN (
                 SELECT run_id FROM workflow_waits
                 WHERE request_json IS NOT NULL AND signalled_at IS NULL
               )
