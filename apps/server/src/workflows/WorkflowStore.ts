@@ -1489,10 +1489,7 @@ export const make = Effect.gen(function* () {
               )
               UNION
               SELECT ${summaryColumns} FROM workflow_runs
-              WHERE ended_at IS NULL
-              UNION
-              SELECT ${summaryColumns} FROM workflow_runs
-              WHERE run_id IN (
+              WHERE ended_at IS NULL OR run_id IN (
                 SELECT run_id FROM workflow_waits
                 WHERE request_json IS NOT NULL AND signalled_at IS NULL
               )
