@@ -343,40 +343,38 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // The row is written first, with who waits for it: the run's own first step writes the same
       // row without that, and whichever write lands first is the one that stays.
       const runId = yield* engine.executionId(payload);
-      const submit = Effect.gen(function* () {
-        yield* store.runStarted({
-          runId,
-          workflow: definition.name,
-          version: definition.version,
-          engineTag: engineTag(definition),
-          idempotencyKey: options.idempotencyKey,
-          input: payload.input,
-          parent: options.parent,
-        });
-        // The key is unique, so the row holding it is the run, even one another version started.
-        const holder = yield* store.runByKey(name, options.idempotencyKey);
-        if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
-        if (earlier === undefined && options.subject !== undefined) {
-          yield* subjectSet(store, runId, options.subject);
-        }
-        yield* withEngine(engine.execute(payload, { discard: true }));
-        if (options.parent !== undefined) {
-          // The key named a run that someone else started: it would never tell this parent.
-          const row = yield* store.run(runId);
-          if (
-            row?.parent_run_id !== options.parent.runId ||
-            row.parent_wait !== options.parent.wait
-          ) {
-            return yield* new WorkflowInputError({
-              problem: `Run ${runId} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
-            });
-          }
-        }
-        return { runId };
+      yield* store.runStarted({
+        runId,
+        workflow: definition.name,
+        version: definition.version,
+        engineTag: engineTag(definition),
+        idempotencyKey: options.idempotencyKey,
+        input: payload.input,
+        parent: options.parent,
       });
-      // A retry of the initial scan must not see a live start halfway through its handoff.
-      return yield* pendingStarts === undefined ? recoveryPermit.withPermits(1)(submit) : submit;
+      // The key is unique, so the row holding it is the run, even one another version started.
+      const holder = yield* store.runByKey(name, options.idempotencyKey);
+      if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
+      if (earlier === undefined && options.subject !== undefined) {
+        yield* subjectSet(store, runId, options.subject);
+      }
+      yield* withEngine(engine.execute(payload, { discard: true }));
+      if (options.parent !== undefined) {
+        // The key named a run that someone else started: it would never tell this parent.
+        const row = yield* store.run(runId);
+        if (
+          row?.parent_run_id !== options.parent.runId ||
+          row.parent_wait !== options.parent.wait
+        ) {
+          return yield* new WorkflowInputError({
+            problem: `Run ${runId} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
+          });
+        }
+      }
+      return { runId };
     },
+    // A retry of the initial scan must not see a live start halfway through its handoff.
+    (effect) => (pendingStarts === undefined ? recoveryPermit.withPermits(1)(effect) : effect),
   );
 
   const latestDefinitions = [...new Set(registered.map(([definition]) => definition.name))].map(
