@@ -49,6 +49,7 @@ const EVERY_WORKFLOW = "";
 // Never a kind: the questions of no kind are filtered by the empty kind.
 const EVERY_KIND = "*";
 const QUESTION_KIND_KEY = "t3code:workflows:question-kind";
+const isWorkflowRequestError = Schema.is(WorkflowRequestError);
 const TABS: ReadonlyArray<{ readonly value: WorkflowListTab; readonly label: string }> = [
   {
     value: "needs-you",
@@ -182,7 +183,7 @@ export function WorkflowRunsView({
   const unresolvedRun =
     linked.error === null ? (
       loading
-    ) : Schema.is(WorkflowRequestError)(linked.failure) ? (
+    ) : isWorkflowRequestError(linked.failure) ? (
       notHere
     ) : (
       <WorkflowsEmpty title={gt("Could not load workflow runs")} description={linked.error} />
