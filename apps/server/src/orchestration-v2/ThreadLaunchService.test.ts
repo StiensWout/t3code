@@ -11,6 +11,7 @@ import * as ServerConfig from "../config.ts";
 import { createPendingAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import { assert, it, vi } from "@effect/vitest";
+import { expect } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   ChatAttachmentId,
@@ -165,6 +166,10 @@ interface HarnessOptions {
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
   ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>;
+  readonly beforeLaunchMessageRead?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<void, Orchestrator.OrchestratorProjectionError>;
+  readonly launchReadField?: "messages" | "runs" | "shell";
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
 }
 
@@ -277,16 +282,30 @@ function makeHarness(options: HarnessOptions = {}) {
       }),
   );
   const interceptDispatch = options.dispatch;
+  const beforeLaunchMessageRead = options.beforeLaunchMessageRead;
   const layerLaunchThreads =
-    interceptDispatch === undefined
+    interceptDispatch === undefined && beforeLaunchMessageRead === undefined
       ? layerThreadManagement
       : Layer.effect(
           ThreadManagement.ThreadManagementService,
           Effect.gen(function* () {
             const threads = yield* ThreadManagement.ThreadManagementService;
+            const beforeShell =
+              options.launchReadField === "shell" ? beforeLaunchMessageRead : undefined;
             return ThreadManagement.ThreadManagementService.of({
               ...threads,
-              dispatch: (command) => interceptDispatch(command, threads.dispatch),
+              dispatch: (command) =>
+                interceptDispatch === undefined
+                  ? threads.dispatch(command)
+                  : interceptDispatch(command, threads.dispatch),
+              getThreadShell: (id) =>
+                (beforeShell?.(id) ?? Effect.void).pipe(Effect.andThen(threads.getThreadShell(id))),
+              getThreadRecords: (threadId, fields, filter) =>
+                (fields.some((field) => field === options.launchReadField) &&
+                beforeLaunchMessageRead !== undefined
+                  ? beforeLaunchMessageRead(threadId)
+                  : Effect.void
+                ).pipe(Effect.andThen(threads.getThreadRecords(threadId, fields, filter))),
             });
           }),
         ).pipe(Layer.provide(layerThreadManagement));
@@ -2745,6 +2764,46 @@ it.effect(
         yield* Deferred.succeed(allowSetup, undefined);
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect.each(["messages", "runs", "shell"] as const)("settles after a %s read fails", (field) =>
+  Effect.gen(function* () {
+    const failNextRead = yield* Ref.make(true);
+    const harness = makeHarness({
+      launchReadField: field,
+      beforeLaunchMessageRead: (threadId) =>
+        Ref.getAndSet(failNextRead, false).pipe(
+          Effect.flatMap((fail) =>
+            fail
+              ? new Orchestrator.OrchestratorProjectionError({
+                  threadId,
+                  cause: "Temporary message read failure",
+                })
+              : Effect.void,
+          ),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const input = launchInput({
+        command: "launch:message-read-failure",
+        thread: "thread:message-read-failure",
+        message: "Start",
+        workspace: { type: "worktree", baseRef: "main" },
+      });
+      yield* launches.launch(input).pipe(Effect.ignore);
+      const completion = yield* preparationSettled(input.threadId).pipe(
+        Effect.timeoutOption("3 seconds"),
+        TestClock.withLive,
+      );
+      const projection = yield* threads.getThreadProjection(input.threadId);
+      expect(projection.messages.map((message) => message.text)).toContain("Start");
+      expect(projection.runs[0]?.status).not.toBe("preparing");
+      expect(Option.isSome(completion)).toBe(true);
+      expect(projection.runs[0]?.status).toBe("failed");
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );
 
 it.effect("prepares a launch whose caller goes away after its first message commits", () =>
