@@ -24,6 +24,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { DurableDeferred, WorkflowEngine } from "effect/workflow";
@@ -880,21 +881,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* prune(at);
   }).pipe(Effect.withSpan("Workflows.sweep"));
 
-  // With nothing registered there is nothing to resume, end or start: only history to read.
-  if (registered.length > 0) {
-    // Recover starts before exposing the service, so they cannot race a live start or cancel.
-    // The engine deduplicates submissions, and an invoked child's parent owns its durable start.
-    for (const row of yield* store.everyRun("running")) {
-      if (row.parent_run_id === null) yield* submitSaved(row);
-    }
-    yield* sweep.pipe(
-      Effect.catchCause((cause) => Effect.logWarning("Workflow sweep failed", cause)),
-      Effect.andThen(Effect.sleep(SWEEP_EVERY)),
-      Effect.forever,
-      Effect.forkScoped,
-    );
-  }
-
   const questions = Effect.flatMap(store.requests, (waits) =>
     Effect.forEach(
       waits.filter((wait) => wait.request_json !== null),
@@ -1221,27 +1207,34 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   // Cancels under way, whose slow part the sweep must not take for one cut short.
   const cancelling = new Set<string>();
+  const recoveryPermit = yield* Semaphore.make(1);
+  let recoveringStarts = registered.length > 0;
   const cancel: Workflows["Service"]["cancel"] = Effect.fn("Workflows.cancel")(
     function* (runId, reason) {
       const row = yield* requireRun(runId);
       if (row.ended_at !== null) return;
-      const threads = yield* store.runningThreads(runId);
       const engine = byTag.get(row.engine_tag);
       cancelling.add(runId);
       yield* Effect.gen(function* () {
         // Ended first, so nothing the run still does can be recorded as its outcome. A run that
         // finished in the meantime keeps its own ending, and its cleanup is its own. Not cut off
         // midway: the engine would go on with a cancelled run, or its parent wait forever.
-        const cancelled = yield* Effect.uninterruptible(
-          Effect.gen(function* () {
-            if (!(yield* store.runEnded(runId, "cancelled", reason ?? null, null))) return false;
+        const threads = yield* Effect.gen(function* () {
+          const markCancelled = Effect.gen(function* () {
+            const threads = yield* store.runningThreads(runId);
+            if (!(yield* store.runEnded(runId, "cancelled", reason ?? null, null))) return;
             if (engine !== undefined) yield* withEngine(engine.interrupt(runId));
-            yield* ended(runId);
-            yield* placesFreed;
-            return true;
-          }),
-        );
-        if (!cancelled) return;
+            return threads;
+          });
+          const running = yield* recoveringStarts
+            ? recoveryPermit.withPermits(1)(markCancelled)
+            : markCancelled;
+          if (running === undefined) return;
+          yield* ended(runId);
+          yield* placesFreed;
+          return running;
+        }).pipe(Effect.uninterruptible);
+        if (threads === undefined) return;
         yield* stopSteps(runId, threads);
         // What this run invoked was part of it.
         yield* Effect.forEach(
@@ -1295,6 +1288,37 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }));
     }),
   };
+
+  // With nothing registered there is nothing to resume, end or start: only history to read.
+  if (registered.length > 0) {
+    yield* Effect.gen(function* () {
+      for (const { run_id, parent_run_id } of yield* store.everyRun("running")) {
+        if (parent_run_id !== null) continue;
+        // A workflow started during recovery can cancel another candidate. Read its current
+        // status while holding the same permit as the cancellation write and interrupt.
+        yield* Effect.gen(function* () {
+          const row = yield* store.run(run_id);
+          if (row?.status === "running") yield* submitSaved(row);
+        }).pipe(
+          recoveryPermit.withPermits(1),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A workflow start could not be recovered", cause).pipe(
+              Effect.annotateLogs({ runId: run_id }),
+            ),
+          ),
+        );
+      }
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Workflow start recovery failed", cause)),
+    );
+    recoveringStarts = false;
+    yield* sweep.pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Workflow sweep failed", cause)),
+      Effect.andThen(Effect.sleep(SWEEP_EVERY)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
 
   return Workflows.of({
     start,
