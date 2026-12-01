@@ -48,12 +48,13 @@ export const AgentTurn = Schema.Struct({
 });
 export type AgentTurn = typeof AgentTurn.Type;
 
-export interface PendingAgentLaunch {
-  readonly environment: string;
-  readonly requestId: string;
-  readonly generation?: string | undefined;
-  readonly threadId?: string | undefined;
-}
+export const PendingAgentLaunch = Schema.Struct({
+  environment: Schema.String,
+  requestId: Schema.String,
+  generation: Schema.optional(Schema.NullOr(Schema.String)),
+  threadId: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type PendingAgentLaunch = typeof PendingAgentLaunch.Type;
 
 export const AgentResult = Schema.Struct({
   /**

@@ -21,7 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { openedRunKeyPrefixes } from "./triggers.ts";
-import type { PendingAgentLaunch } from "./WorkflowAgents.ts";
+import { PendingAgentLaunch } from "./WorkflowAgents.ts";
 
 export { WorkflowRun, WorkflowRunStatus, WorkflowStep };
 
@@ -74,6 +74,8 @@ export interface RunRow extends RunSummaryRow {
   readonly input_json: string | null;
 }
 const CANCEL_STOP_PASS = "engine/cancel-stop-pass";
+
+const decodePendingAgentLaunch = Schema.decodeUnknownSync(PendingAgentLaunch);
 
 interface RunningThread {
   readonly name: string;
@@ -1358,23 +1360,13 @@ export const make = Effect.gen(function* () {
       return row?.generation ?? undefined;
     }),
     pendingLaunches: Effect.fn("WorkflowStore.pendingLaunches")(function* (runId) {
-      const rows = yield* sql<{
-        name: string;
-        environment: string;
-        requestId: string;
-        threadId: string | null;
-        generation: string | null;
-      }>`
-        SELECT name, json_extract(pending_launch_json, '$.environment') AS environment,
-          json_extract(pending_launch_json, '$.requestId') AS requestId,
-          json_extract(pending_launch_json, '$.generation') AS generation,
-          json_extract(pending_launch_json, '$.threadId') AS threadId
+      const rows = yield* sql<{ name: string; pending_launch_json: string }>`
+        SELECT name, pending_launch_json
         FROM workflow_steps WHERE run_id = ${runId} AND pending_launch_json IS NOT NULL
       `.pipe(Effect.orDie);
-      return rows.map(({ threadId, generation, ...row }) => ({
-        ...row,
-        threadId: threadId ?? undefined,
-        generation: generation ?? undefined,
+      return rows.map(({ name, pending_launch_json }) => ({
+        name,
+        ...decodePendingAgentLaunch(jsonValue(pending_launch_json)),
       }));
     }),
     stepThread: Effect.fn("WorkflowStore.stepThread")(

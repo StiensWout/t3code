@@ -1230,9 +1230,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                         stopTurn(turn, {
                           once: true,
                           followRestart: true,
-                          ...(launch.generation === undefined
-                            ? {}
-                            : { generation: launch.generation }),
+                          ...(launch.generation == null ? {} : { generation: launch.generation }),
                         }),
                       ),
                 ),

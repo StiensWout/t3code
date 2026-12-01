@@ -1361,6 +1361,13 @@ it.effect("cancellation cleanup waits for confirmation after a failed stop pass"
       const runId = "offline-launch";
       yield* store.stepStarted(runId, "write", "agent");
       yield* store.rememberLaunch(runId, "write", { environment: "offline", requestId: "launch" });
+      assert.isUndefined(
+        yield* store.rememberLaunch(runId, "write", {
+          environment: "offline",
+          requestId: "launch",
+          generation: "replacement",
+        }),
+      );
       yield* store.stepEnded(runId, "write", "failed", "Lost the launch reply");
       assert.isFalse(yield* store.cancelStopReady(runId));
 

@@ -297,7 +297,7 @@ export const make = Effect.gen(function* () {
     generation,
     threadId,
   }: PendingAgentLaunch) {
-    if (generation === undefined) {
+    if (generation == null) {
       return yield* new WorkflowAgentError({
         reason:
           "The original link was not recorded. The pending request cannot be checked automatically.",
@@ -310,7 +310,7 @@ export const make = Effect.gen(function* () {
       ProjectToolkit.tools[tool].successSchema,
       {
         clientRequestId: requestId,
-        ...(threadId === undefined ? {} : { threadId }),
+        ...(threadId == null ? {} : { threadId }),
       },
       generation,
     ).pipe(

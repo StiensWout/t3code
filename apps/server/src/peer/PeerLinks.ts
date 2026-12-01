@@ -834,8 +834,7 @@ const make = Effect.gen(function* () {
     unlink,
     generation: (environmentId) =>
       readRow(environmentId).pipe(
-        Effect.map(Option.map((row) => row.secret_name)),
-        Effect.map(Option.getOrUndefined),
+        Effect.map((row) => Option.getOrUndefined(Option.map(row, (link) => link.secret_name))),
       ),
     resolve,
     recordOutcome,

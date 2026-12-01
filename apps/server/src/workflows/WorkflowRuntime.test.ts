@@ -696,9 +696,9 @@ it.effect("a pending stop survives removing the last workflow definition", () =>
       start: (input) =>
         Effect.succeed({ threadId: "thread", environment: "env-b", turnId: input.key }),
       result: () => Effect.never,
-      interrupt: (turn) =>
+      interrupt: (turn, options) =>
         Effect.suspend(() =>
-          online
+          online && options?.followRestart === true
             ? Deferred.succeed(stopped, turn.turnId).pipe(Effect.as("stopped" as const))
             : Effect.fail(new WorkflowAgentError({ reason: "the link is down" })),
         ),
