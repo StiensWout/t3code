@@ -207,6 +207,9 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
       const notFound = yield* probe(a, undefined, "refuse").pipe(Effect.flip);
       expect(notFound).toMatchObject({ code: "thread_not_found", message: "No such thread." });
 
+      const originalGeneration = yield* a.links.generation(box.environmentId);
+      expect(originalGeneration).toBeDefined();
+
       // Unlinking ends the session on B too, instead of leaving a live credential behind.
       expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
       expect(yield* linkedSessions(b)).toEqual([]);
@@ -215,6 +218,12 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
       const other = yield* serveApart(descriptorOf("environment-other", "Other"));
       const relink = yield* b.auth.issuePairingCredential({ access: "auto", purpose: "peer-link" });
       yield* a.links.link({ url: b.url, pairingCode: relink.credential, access: "auto" });
+      expect(yield* a.links.generation(box.environmentId)).not.toBe(originalGeneration);
+      expect(
+        yield* Effect.flip(a.links.resolve(box.environmentId, originalGeneration)),
+      ).toMatchObject({
+        message: expect.stringContaining("relinked"),
+      });
       yield* a.sql`UPDATE peer_environment_links SET urls_json = ${JSON.stringify([other.url])}`;
       expect(yield* a.links.unlink(box.environmentId)).toEqual({
         removed: true,

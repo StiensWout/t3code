@@ -40,7 +40,10 @@ const peer = (answers: Record<string, ReadonlyArray<unknown>>, enabled = true) =
           }),
       }),
     ),
-    Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(enabled) }),
+    Layer.mock(PeerLinks.PeerLinks)({
+      enabled: Effect.succeed(enabled),
+      generation: () => Effect.succeed("link"),
+    }),
   );
   return { calls, layer };
 };
@@ -497,7 +500,7 @@ it.effect("keeps a launch pending on an older peer and follows restarts after up
       t3_thread_interrupt: [{ status: "interrupt_requested" }],
     });
     const links = yield* WorkflowAgentLinks.make.pipe(Effect.provide(there.layer));
-    const launch = { environment: "env-b", requestId: "lost-launch" };
+    const launch = { environment: "env-b", requestId: "lost-launch", generation: "link" };
     const error = yield* Effect.flip(links.recoverLaunch(launch));
     assert.isNotTrue(error.final);
     assert.include(error.reason, "Update it");
@@ -533,7 +536,9 @@ it.effect("a continued step saves its send request for turn-specific cancellatio
               threadId: "thread-1",
               environment: "env-b",
               requestId: "continued-send",
+              generation: "link",
             });
+            return pending.generation;
           }),
       },
       "env-b",
@@ -546,6 +551,7 @@ it.effect("a continued step saves its send request for turn-specific cancellatio
         threadId: "thread-1",
         environment: "env-b",
         requestId: "continued-send",
+        generation: "link",
       }),
       turn,
     );

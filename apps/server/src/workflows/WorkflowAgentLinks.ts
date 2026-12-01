@@ -64,9 +64,11 @@ export const make = Effect.gen(function* () {
     tool: string,
     success: S,
     args: Record<string, unknown>,
+    generation?: string,
   ) =>
     peers.call({
       environmentId: environment as EnvironmentId,
+      ...(generation === undefined ? {} : { generation }),
       tool,
       arguments: args,
       limits: LIMITS,
@@ -81,8 +83,9 @@ export const make = Effect.gen(function* () {
     tool: string,
     success: S,
     args: Record<string, unknown>,
+    generation?: string,
   ) =>
-    callPeer(environment, tool, success, args).pipe(
+    callPeer(environment, tool, success, args, generation).pipe(
       Effect.retry(retried),
       Effect.mapError(
         (error) => new WorkflowAgentError({ reason: refused(environment, tool, error) }),
@@ -200,20 +203,50 @@ export const make = Effect.gen(function* () {
           "Linked environments is off on this machine, so an agent step cannot run in another one. Turn it on in Settings → Labs.",
       });
     }
+    const prepare = Effect.gen(function* () {
+      const generation = yield* links
+        .generation(environment as EnvironmentId)
+        .pipe(Effect.mapError((error) => new WorkflowAgentError({ reason: error.message })));
+      if (generation === undefined) {
+        return yield* new WorkflowAgentError({
+          reason: `This environment is not linked to ${environment}.`,
+        });
+      }
+      const saved =
+        input.rememberLaunch === undefined
+          ? generation
+          : yield* input.rememberLaunch({
+              environment,
+              requestId,
+              generation,
+              threadId: input.thread,
+            });
+      if (saved === undefined) {
+        return yield* new WorkflowAgentError({
+          reason:
+            "The original link was not recorded. The pending request cannot be checked automatically.",
+        });
+      }
+      return saved;
+    });
     const outputSchema =
       input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
     if (input.thread !== undefined) {
       if (input.launch !== undefined) return yield* launchOnContinue;
-      yield* (
-        input.rememberLaunch?.({ environment, requestId, threadId: input.thread }) ?? Effect.void
+      const generation = yield* prepare;
+      const sent = yield* call(
+        environment,
+        "t3_thread_send",
+        OrchestratorMcpThreadSendResult,
+        {
+          threadId: input.thread,
+          message: input.prompt,
+          mode: "queue",
+          ...outputSchema,
+          clientRequestId: requestId,
+        },
+        generation,
       );
-      const sent = yield* call(environment, "t3_thread_send", OrchestratorMcpThreadSendResult, {
-        threadId: input.thread,
-        message: input.prompt,
-        mode: "queue",
-        ...outputSchema,
-        clientRequestId: requestId,
-      });
       return { threadId: sent.threadId, turnId: sent.runId, environment };
     }
     if (input.project === undefined) {
@@ -224,7 +257,7 @@ export const make = Effect.gen(function* () {
     const projectId = isProjectPath(input.project)
       ? yield* projectAt(environment, input.project)
       : input.project;
-    yield* input.rememberLaunch?.({ environment, requestId }) ?? Effect.void;
+    const generation = yield* prepare;
     const launched = yield* call(
       environment,
       "t3_thread_launch",
@@ -248,6 +281,7 @@ export const make = Effect.gen(function* () {
         // The thread there says which run it is a step of, and where that run lives.
         workflowRun: { environmentId: here, ...input.origin },
       },
+      generation,
     );
     if (launched.runId === null) {
       return yield* new WorkflowAgentError({
@@ -260,13 +294,26 @@ export const make = Effect.gen(function* () {
   const recoverLaunch = Effect.fn("WorkflowAgentLinks.recoverLaunch")(function* ({
     environment,
     requestId,
+    generation,
     threadId,
   }: PendingAgentLaunch) {
+    if (generation === undefined) {
+      return yield* new WorkflowAgentError({
+        reason:
+          "The original link was not recorded. The pending request cannot be checked automatically.",
+      });
+    }
     const tool = "t3_thread_launch_lookup";
-    const launched = yield* callPeer(environment, tool, ProjectToolkit.tools[tool].successSchema, {
-      clientRequestId: requestId,
-      ...(threadId === undefined ? {} : { threadId }),
-    }).pipe(
+    const launched = yield* callPeer(
+      environment,
+      tool,
+      ProjectToolkit.tools[tool].successSchema,
+      {
+        clientRequestId: requestId,
+        ...(threadId === undefined ? {} : { threadId }),
+      },
+      generation,
+    ).pipe(
       Effect.catch((error) =>
         error.code === "thread_not_found"
           ? Effect.undefined
@@ -375,12 +422,18 @@ export const make = Effect.gen(function* () {
     options?: Parameters<Service["interrupt"]>[1],
   ) => {
     const tool = "t3_thread_interrupt";
-    const request = callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
-      threadId,
-      ...(runId === undefined ? {} : { runId }),
-      ...(options?.followRestart === true ? { followRestart: true } : {}),
-      reason: "Its workflow run was cancelled",
-    });
+    const request = callPeer(
+      environment,
+      tool,
+      OrchestratorMcpThreadInterruptResult,
+      {
+        threadId,
+        ...(runId === undefined ? {} : { runId }),
+        ...(options?.followRestart === true ? { followRestart: true } : {}),
+        reason: "Its workflow run was cancelled",
+      },
+      options?.generation,
+    );
     return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
       Effect.map((stopped): "stopped" | "ended" =>
         stopped.status === "interrupt_requested" ? "stopped" : "ended",

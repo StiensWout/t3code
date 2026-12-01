@@ -1223,12 +1223,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
               runId,
               launch.name,
               recoverLaunch(launch).pipe(
-                Effect.tapError((error) => store.stepDetail(runId, launch.name, error.reason)),
                 Effect.flatMap((turn) =>
                   turn === undefined
                     ? Effect.void
-                    : Effect.asVoid(stopTurn(turn, { once: true, followRestart: true })),
+                    : Effect.asVoid(
+                        stopTurn(turn, {
+                          once: true,
+                          followRestart: true,
+                          ...(launch.generation === undefined
+                            ? {}
+                            : { generation: launch.generation }),
+                        }),
+                      ),
                 ),
+                Effect.tapError((error) => store.stepDetail(runId, launch.name, error.reason)),
               ),
             );
             if (stopped) yield* store.rememberLaunch(runId, launch.name, null);
@@ -1239,7 +1247,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const threads = yield* store.runningThreads(runId);
     const stopped = yield* Effect.filter(
       threads,
-      ({ name, turn }) => stopAttempt(runId, name, stopTurn(turn, { once: true })),
+      ({ name, turn }) =>
+        stopAttempt(
+          runId,
+          name,
+          stopTurn(turn, {
+            once: true,
+            followRestart: turn.environment !== undefined && turn.turnId !== undefined,
+          }),
+        ),
       { concurrency: STOP_CONCURRENCY },
     );
     yield* store.stepsCancelled(

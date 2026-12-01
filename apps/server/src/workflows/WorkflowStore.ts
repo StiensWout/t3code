@@ -373,7 +373,7 @@ export class WorkflowStore extends Context.Service<
       runId: string,
       name: string,
       launch: PendingAgentLaunch | null,
-    ) => Effect.Effect<void>;
+    ) => Effect.Effect<string | undefined>;
     readonly pendingLaunches: (
       runId: string,
     ) => Effect.Effect<ReadonlyArray<PendingAgentLaunch & { readonly name: string }>>;
@@ -1284,7 +1284,7 @@ export const make = Effect.gen(function* () {
                 SELECT ${runId}, ${CANCEL_STOP_PASS}, 1 WHERE EXISTS (
                   SELECT 1 FROM workflow_steps
                   WHERE run_id = ${runId}
-                    AND ((kind = 'agent' AND status = 'running') OR pending_launch_json IS NOT NULL)
+                    AND kind = 'agent' AND status = 'running'
                 )
                 ON CONFLICT (run_id, name) DO NOTHING
               `;
@@ -1298,11 +1298,14 @@ export const make = Effect.gen(function* () {
     ),
     cancelStopReady: Effect.fn("WorkflowStore.cancelStopReady")(function* (runId) {
       const rows = yield* sql`
-        SELECT 1 WHERE EXISTS (
-          SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
-        ) OR NOT EXISTS (
-          SELECT 1 FROM workflow_steps WHERE run_id = ${runId}
-            AND ((kind = 'agent' AND status = 'running') OR pending_launch_json IS NOT NULL)
+        SELECT 1 WHERE NOT EXISTS (
+          SELECT 1 FROM workflow_steps WHERE run_id = ${runId} AND pending_launch_json IS NOT NULL
+        ) AND (
+          EXISTS (
+            SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
+          ) OR NOT EXISTS (
+            SELECT 1 FROM workflow_steps WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+          )
         )
       `.pipe(Effect.orDie);
       return rows.length > 0;
@@ -1335,10 +1338,24 @@ export const make = Effect.gen(function* () {
       WHERE w.signalled_at IS NULL AND c.ended_at IS NOT NULL
     `.pipe(Effect.orDie),
     rememberLaunch: Effect.fn("WorkflowStore.rememberLaunch")(function* (runId, name, launch) {
-      yield* sql`
-        UPDATE workflow_steps SET pending_launch_json = ${launch === null ? null : jsonText({ ...launch, threadId: launch.threadId ?? null })}
+      const value =
+        launch === null
+          ? null
+          : jsonText({
+              ...launch,
+              generation: launch.generation ?? null,
+              threadId: launch.threadId ?? null,
+            });
+      const [row] = yield* sql<{ generation: string | null }>`
+        UPDATE workflow_steps SET pending_launch_json = CASE
+          WHEN ${launch?.requestId ?? null} = json_extract(pending_launch_json, '$.requestId')
+          THEN pending_launch_json
+          ELSE ${value}
+        END
         WHERE run_id = ${runId} AND name = ${name}
+        RETURNING json_extract(pending_launch_json, '$.generation') AS generation
       `.pipe(Effect.orDie);
+      return row?.generation ?? undefined;
     }),
     pendingLaunches: Effect.fn("WorkflowStore.pendingLaunches")(function* (runId) {
       const rows = yield* sql<{
@@ -1346,13 +1363,19 @@ export const make = Effect.gen(function* () {
         environment: string;
         requestId: string;
         threadId: string | null;
+        generation: string | null;
       }>`
         SELECT name, json_extract(pending_launch_json, '$.environment') AS environment,
           json_extract(pending_launch_json, '$.requestId') AS requestId,
+          json_extract(pending_launch_json, '$.generation') AS generation,
           json_extract(pending_launch_json, '$.threadId') AS threadId
         FROM workflow_steps WHERE run_id = ${runId} AND pending_launch_json IS NOT NULL
       `.pipe(Effect.orDie);
-      return rows.map(({ threadId, ...row }) => ({ ...row, threadId: threadId ?? undefined }));
+      return rows.map(({ threadId, generation, ...row }) => ({
+        ...row,
+        threadId: threadId ?? undefined,
+        generation: generation ?? undefined,
+      }));
     }),
     stepThread: Effect.fn("WorkflowStore.stepThread")(
       function* (runId, name, threadId, environment, turnId) {

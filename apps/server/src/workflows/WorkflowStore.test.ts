@@ -1354,7 +1354,7 @@ it.effect("store key prefixes match keys whose next character is the highest cod
   ),
 );
 
-it.effect("cancellation cleanup can proceed while an offline launch is still pending", () =>
+it.effect("cancellation cleanup waits for confirmation after a failed stop pass", () =>
   withStore(
     Effect.gen(function* () {
       const store = yield* WorkflowStore.WorkflowStore;
@@ -1365,8 +1365,10 @@ it.effect("cancellation cleanup can proceed while an offline launch is still pen
       assert.isFalse(yield* store.cancelStopReady(runId));
 
       yield* store.stepsCancelled(runId, "onEnd", [], true);
-      assert.isTrue(yield* store.cancelStopReady(runId));
+      assert.isFalse(yield* store.cancelStopReady(runId));
       assert.lengthOf(yield* store.pendingLaunches(runId), 1);
+      yield* store.rememberLaunch(runId, "write", null);
+      assert.isTrue(yield* store.cancelStopReady(runId));
     }),
   ),
 );

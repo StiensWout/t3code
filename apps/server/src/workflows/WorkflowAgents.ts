@@ -51,6 +51,7 @@ export type AgentTurn = typeof AgentTurn.Type;
 export interface PendingAgentLaunch {
   readonly environment: string;
   readonly requestId: string;
+  readonly generation?: string | undefined;
   readonly threadId?: string | undefined;
 }
 
@@ -101,7 +102,7 @@ export class WorkflowAgents extends Context.Service<
       /** How a new thread starts. Refused with `thread`, which keeps how it started. */
       readonly launch?: AgentLaunch | undefined;
       /** Save the linked launch's request ID before it leaves this environment. */
-      readonly rememberLaunch?: (launch: PendingAgentLaunch) => Effect.Effect<void>;
+      readonly rememberLaunch?: (launch: PendingAgentLaunch) => Effect.Effect<string | undefined>;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /** Look up the original turn without starting a new one. */
     readonly recoverLaunch?: (
@@ -128,7 +129,11 @@ export class WorkflowAgents extends Context.Service<
         /** The step's own turn. With it, a turn of someone else's on the same thread is left alone. */
         readonly turnId?: string | undefined;
       },
-      options?: { readonly once?: boolean; readonly followRestart?: boolean },
+      options?: {
+        readonly once?: boolean;
+        readonly followRestart?: boolean;
+        readonly generation?: string;
+      },
     ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError>;
   }
 >()("t3/workflows/WorkflowAgents") {}
