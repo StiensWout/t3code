@@ -140,9 +140,8 @@ function Surface({
   // The text a save in flight is writing, so its own echo from disk is told from a real change.
   const [savingText, setSavingText] = useState<string | null>(null);
   const saving = savingText !== null;
-  const [unsuccessfulSave, setUnsuccessfulSave] = useState<{ readonly diskAtStart: string } | null>(
-    null,
-  );
+  // The disk text when a save that wrote nothing began, so its outcome is weighed against the file.
+  const [unwrittenFrom, setUnwrittenFrom] = useState<string | null>(null);
   const [savedOnce, setSavedOnce] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // Set once the file is deleted, so leaving it does not ask about a draft of a file that is gone.
@@ -174,9 +173,8 @@ function Surface({
     setProblems([]);
   };
   // A disk update matching the submitted text may have been treated as the save's echo.
-  const reconsiderDisk =
-    unsuccessfulSave !== null && (stale || source !== unsuccessfulSave.diskAtStart);
-  if (unsuccessfulSave !== null) setUnsuccessfulSave(null);
+  const reconsiderDisk = unwrittenFrom !== null && (stale || source !== unwrittenFrom);
+  if (unwrittenFrom !== null) setUnwrittenFrom(null);
   if (source !== seen || reconsiderDisk) {
     setSeen(source);
     // With nothing of the person's own in the editor, it follows the file.
@@ -202,7 +200,7 @@ function Surface({
     const result = await save({ environmentId, input: { name, source: edited } });
     setSavingText(null);
     if (result._tag === "Failure") {
-      setUnsuccessfulSave({ diskAtStart: source });
+      setUnwrittenFrom(source);
       if (!isAtomCommandInterrupted(result)) setFailure(String(squashAtomCommandFailure(result)));
       return;
     }
@@ -210,7 +208,7 @@ function Surface({
     setShowSaveMarkers(true);
     setWritten(result.value.changed);
     if (!result.value.changed) {
-      setUnsuccessfulSave({ diskAtStart: source });
+      setUnwrittenFrom(source);
       return;
     }
     setBaseline(edited);
