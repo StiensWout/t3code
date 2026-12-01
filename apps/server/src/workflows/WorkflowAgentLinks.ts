@@ -356,28 +356,10 @@ export const make = Effect.gen(function* () {
       code: "orchestration_error",
       message: `Restart recovery has not settled for thread ${threadId}.`,
     });
-    const request = Effect.gen(function* () {
-      if (runId === undefined) {
-        const stopped = yield* stop(undefined);
-        return stopped.status === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
-      }
-      const recoveryTool = "t3_thread_interrupt_recovery";
-      const recovered = yield* stop(runId, recoveryTool).pipe(
-        Effect.asSome,
-        Effect.catchIf(
-          (error) =>
-            error.code === "invalid_request" &&
-            error.message === `Tool '${recoveryTool}' not found`,
-          () => Effect.succeedNone,
-        ),
-      );
-      if (Option.isSome(recovered)) {
-        return recovered.value.status === "interrupt_requested"
-          ? ("stopped" as const)
-          : ("ended" as const);
-      }
-
-      // Older peers interrupt only the exact run, but their wait already follows recovery.
+    const ending = (stopped: OrchestratorMcpThreadInterruptResult) =>
+      stopped.status === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
+    // Older peers interrupt only the exact run, but their wait already follows recovery.
+    const legacyStop = Effect.fn("WorkflowAgentLinks.legacyStop")(function* (runId: string) {
       const probe = () =>
         callPeer(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
           threadId,
@@ -408,8 +390,21 @@ export const make = Effect.gen(function* () {
           return yield* recoveryPending;
         }
       }
-      return stopped.status === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
+      return ending(stopped);
     });
+    const recoveryTool = "t3_thread_interrupt_recovery";
+    const request =
+      runId === undefined
+        ? stop(undefined).pipe(Effect.map(ending))
+        : stop(runId, recoveryTool).pipe(
+            Effect.map(ending),
+            Effect.catchIf(
+              (error) =>
+                error.code === "invalid_request" &&
+                error.message === `Tool '${recoveryTool}' not found`,
+              () => legacyStop(runId),
+            ),
+          );
     return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
       Effect.catch((error) =>
         error.code === "thread_not_found" || error.code === "run_not_found"
