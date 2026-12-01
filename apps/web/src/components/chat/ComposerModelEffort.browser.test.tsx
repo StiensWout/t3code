@@ -63,11 +63,12 @@ const models: ReadonlyArray<ServerProviderModel> = [
 function traitsInput(
   modelOptions: ReadonlyArray<ProviderOptionSelection>,
   onModelOptionsChange: (next: ReadonlyArray<ProviderOptionSelection> | undefined) => void,
+  agentModels = models,
 ): TraitsSelectionInput {
   return {
     provider: ProviderDriverKind.make("acpRegistry"),
     instanceId: ProviderInstanceId.make("devin"),
-    models,
+    models: agentModels,
     model: "fusion",
     modelOptions,
     onModelOptionsChange,
@@ -145,4 +146,37 @@ it("focuses a reasoning level by its first letter without selecting it", async (
   await expect
     .element(screen.getByRole("radio", { name: "High" }))
     .toHaveAttribute("aria-checked", "true");
+});
+
+it("fills every bar for High when an agent lists its levels high to low without off", async () => {
+  const descending: ReadonlyArray<ServerProviderModel> = [
+    {
+      slug: "fusion",
+      name: "Reasoning fixture",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          {
+            id: "thought_level",
+            label: "Reasoning",
+            type: "select",
+            role: "reasoning",
+            currentValue: "high",
+            options: [
+              { id: "high", label: "High" },
+              { id: "medium", label: "Medium" },
+              { id: "low", label: "Low" },
+            ],
+          },
+        ],
+      }),
+    },
+  ];
+  const traits = traitsInput([], () => {}, descending);
+  await using screen = await render(
+    <p role="status">{describeComposerEffort(traits, "bars", "sm").suffix}</p>,
+    { router: false }, // no routes involved
+  );
+  const glyph = screen.getByRole("status").element().querySelector("[data-composer-effort-glyph]");
+  expect(glyph?.querySelectorAll('rect[opacity="1"]').length).toBe(3);
 });
