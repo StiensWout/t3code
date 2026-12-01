@@ -27,6 +27,7 @@ import {
   type AgentTurn,
   isProjectPath,
   launchOnContinue,
+  type PendingAgentLaunch,
   WorkflowAgentError,
   type WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -220,6 +221,7 @@ export const make = Effect.gen(function* () {
     const projectId = isProjectPath(input.project)
       ? yield* projectAt(environment, input.project)
       : input.project;
+    yield* input.rememberLaunch?.({ environment, requestId }) ?? Effect.void;
     const launched = yield* call(
       environment,
       "t3_thread_launch",
@@ -249,6 +251,32 @@ export const make = Effect.gen(function* () {
         reason: `Thread ${launched.threadId} in ${environment} started without a turn for its first message.`,
       });
     }
+    return { threadId: launched.threadId, turnId: launched.runId, environment };
+  });
+
+  const recoverLaunch = Effect.fn("WorkflowAgentLinks.recoverLaunch")(function* ({
+    environment,
+    requestId,
+  }: PendingAgentLaunch) {
+    const tool = "t3_thread_launch";
+    const launched = yield* callPeer(
+      environment,
+      tool,
+      ProjectToolkit.tools.t3_thread_launch.successSchema,
+      { lookup: true, clientRequestId: requestId },
+    ).pipe(
+      Effect.catch((error) =>
+        error.code === "thread_not_found"
+          ? Effect.succeed(undefined)
+          : Effect.fail(
+              new WorkflowAgentError({
+                reason: refused(environment, tool, error),
+                final: isFinal(error),
+              }),
+            ),
+      ),
+    );
+    if (launched?.runId == null) return undefined;
     return { threadId: launched.threadId, turnId: launched.runId, environment };
   });
 
@@ -365,5 +393,5 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  return { start, result, interrupt };
+  return { start, recoverLaunch, result, interrupt };
 });

@@ -53,7 +53,7 @@ import {
 } from "./workflow.ts";
 import { issueReference, noteFor, stepReferences, subjectSet } from "./runReferences.ts";
 import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
-import { WorkflowAgents } from "./WorkflowAgents.ts";
+import { type WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
 import {
   type Issue,
@@ -1192,29 +1192,51 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ).pipe(Effect.ignore);
   });
 
+  const stopAttempt = Effect.fnUntraced(function* (
+    runId: string,
+    step: string,
+    stop: Effect.Effect<unknown, WorkflowAgentError>,
+  ) {
+    const result = yield* stop.pipe(Effect.result, Effect.timeoutOption(STOP_TIMEOUT));
+    if (Option.isNone(result)) return false;
+    if (Result.isSuccess(result.value)) return true;
+    if (!result.value.failure.final) return false;
+    yield* Effect.logWarning("Workflow agent stop refused", {
+      runId,
+      step,
+      error: result.value.failure,
+    });
+    return true;
+  });
+
   /** A step in flight cannot be interrupted, so the agent it waits on is stopped instead. */
   const stopSteps = Effect.fn("WorkflowEngine.stopSteps")(function* (runId: string) {
     // A launch already in flight can still record its turn after the run is cancelled.
     const idleBeforeStops = !link.inFlight.busy(runId);
+    const recoverLaunch = agents.recoverLaunch;
+    if (idleBeforeStops && recoverLaunch !== undefined) {
+      yield* Effect.forEach(
+        yield* store.pendingLaunches(runId),
+        (launch) =>
+          Effect.gen(function* () {
+            const stopped = yield* stopAttempt(
+              runId,
+              launch.name,
+              recoverLaunch(launch).pipe(
+                Effect.flatMap((turn) =>
+                  turn === undefined ? Effect.void : Effect.asVoid(stopTurn(turn, { once: true })),
+                ),
+              ),
+            );
+            if (stopped) yield* store.rememberLaunch(runId, launch.name, null);
+          }),
+        { discard: true, concurrency: STOP_CONCURRENCY },
+      );
+    }
     const threads = yield* store.runningThreads(runId);
     const stopped = yield* Effect.filter(
       threads,
-      ({ name, turn }) =>
-        Effect.gen(function* () {
-          const result = yield* stopTurn(turn, { once: true }).pipe(
-            Effect.result,
-            Effect.timeoutOption(STOP_TIMEOUT),
-          );
-          if (Option.isNone(result)) return false;
-          if (Result.isSuccess(result.value)) return true;
-          if (!result.value.failure.final) return false;
-          yield* Effect.logWarning("Workflow agent stop refused", {
-            runId,
-            step: name,
-            error: result.value.failure,
-          });
-          return true;
-        }),
+      ({ name, turn }) => stopAttempt(runId, name, stopTurn(turn, { once: true })),
       { concurrency: STOP_CONCURRENCY },
     );
     yield* store.stepsCancelled(

@@ -2,6 +2,7 @@ import {
   CommandId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2ThreadProjection,
   ThreadId,
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -49,7 +50,13 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
-import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
+import {
+  newCommandId,
+  readCaller,
+  readThread,
+  resolveProjectId,
+  unavailable,
+} from "../../threadAccess.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -195,6 +202,22 @@ const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
 });
 
+const launchReply = (
+  scope: McpInvocationContext.McpInvocationScope,
+  { thread, runs }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+  messageId: MessageId,
+) => {
+  const run = runs.find((run) => run.userMessageId === messageId);
+  return {
+    threadId: thread.id,
+    link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
+    projectId: thread.projectId,
+    modelSelection: thread.modelSelection,
+    runId: run?.id ?? null,
+    status: run?.status ?? null,
+  };
+};
+
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -226,10 +249,15 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.startsThreads(
-    (input) => input,
+    (input) => ("lookup" in input ? {} : input),
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        if ("lookup" in input) {
+          const id = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+          const { projection } = yield* readThread(ThreadId.make(id), ["runs"]);
+          return launchReply(scope, projection, MessageId.make(id));
+        }
         const context = yield* readCaller();
         const { caller } = context;
         // A retry with the same key replays the first launch: the ids derive
@@ -530,16 +558,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             return unavailable();
           }),
         );
-        const thread = result.projection.thread;
-        const run = result.projection.runs.find((run) => run.userMessageId === messageId);
-        return {
-          threadId: thread.id,
-          link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
-          projectId: thread.projectId,
-          modelSelection: thread.modelSelection,
-          runId: run?.id ?? null,
-          status: run?.status ?? null,
-        };
+        return launchReply(scope, result.projection, messageId);
       }),
     // The launched thread carries the caller's link, if it has one.
     "stamped",

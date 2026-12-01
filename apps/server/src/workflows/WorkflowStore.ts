@@ -21,6 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { openedRunKeyPrefixes } from "./triggers.ts";
+import type { PendingAgentLaunch } from "./WorkflowAgents.ts";
 
 export { WorkflowRun, WorkflowRunStatus, WorkflowStep };
 
@@ -368,6 +369,14 @@ export class WorkflowStore extends Context.Service<
     readonly cancelsCutShort: (except: string) => Effect.Effect<ReadonlyArray<RunRow>>;
     /** Ended runs whose parent still waits to hear of it. */
     readonly untold: Effect.Effect<ReadonlyArray<RunRow>>;
+    readonly rememberLaunch: (
+      runId: string,
+      name: string,
+      launch: PendingAgentLaunch | null,
+    ) => Effect.Effect<void>;
+    readonly pendingLaunches: (
+      runId: string,
+    ) => Effect.Effect<ReadonlyArray<PendingAgentLaunch & { readonly name: string }>>;
     readonly stepThread: (
       runId: string,
       name: string,
@@ -1256,6 +1265,7 @@ export const make = Effect.gen(function* () {
               const rows = yield* sql`
               UPDATE workflow_steps SET status = 'failed', detail = 'cancelled', ended_at = ${at}
               WHERE run_id = ${runId} AND status = 'running' AND name != ${except}
+                AND pending_launch_json IS NULL
                 AND (
                   (thread_id IS NULL AND (kind != 'agent' OR ${Number(closeAgentSteps)} = 1))
                   OR (${Number(closeAgentSteps)} = 1 AND EXISTS (
@@ -1287,11 +1297,15 @@ export const make = Effect.gen(function* () {
     ),
     cancelStopReady: Effect.fn("WorkflowStore.cancelStopReady")(function* (runId) {
       const rows = yield* sql`
-        SELECT 1 WHERE EXISTS (
-          SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
-        ) OR NOT EXISTS (
-          SELECT 1 FROM workflow_steps
-          WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+        SELECT 1 WHERE NOT EXISTS (
+          SELECT 1 FROM workflow_steps WHERE run_id = ${runId} AND pending_launch_json IS NOT NULL
+        ) AND (
+          EXISTS (
+            SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
+          ) OR NOT EXISTS (
+            SELECT 1 FROM workflow_steps
+            WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+          )
         )
       `.pipe(Effect.orDie);
       return rows.length > 0;
@@ -1312,7 +1326,8 @@ export const make = Effect.gen(function* () {
         SELECT r.* FROM workflow_runs r
         WHERE r.status = 'cancelled' AND EXISTS (
           SELECT 1 FROM workflow_steps s
-          WHERE s.run_id = r.run_id AND s.status = 'running' AND s.name != ${except}
+          WHERE s.run_id = r.run_id AND s.name != ${except}
+            AND (s.status = 'running' OR s.pending_launch_json IS NOT NULL)
         )
       `.pipe(Effect.orDie);
     }),
@@ -1322,13 +1337,27 @@ export const make = Effect.gen(function* () {
       CROSS JOIN workflow_runs c ON c.parent_run_id = w.run_id AND c.parent_wait = w.name
       WHERE w.signalled_at IS NULL AND c.ended_at IS NOT NULL
     `.pipe(Effect.orDie),
+    rememberLaunch: Effect.fn("WorkflowStore.rememberLaunch")(function* (runId, name, launch) {
+      yield* sql`
+        UPDATE workflow_steps SET pending_launch_json = ${launch === null ? null : jsonText({ ...launch })}
+        WHERE run_id = ${runId} AND name = ${name}
+      `.pipe(Effect.orDie);
+    }),
+    pendingLaunches: Effect.fn("WorkflowStore.pendingLaunches")(function* (runId) {
+      return yield* sql<PendingAgentLaunch & { name: string }>`
+        SELECT name, json_extract(pending_launch_json, '$.environment') AS environment,
+          json_extract(pending_launch_json, '$.requestId') AS requestId
+        FROM workflow_steps WHERE run_id = ${runId} AND pending_launch_json IS NOT NULL
+      `.pipe(Effect.orDie);
+    }),
     stepThread: Effect.fn("WorkflowStore.stepThread")(
       function* (runId, name, threadId, environment, turnId) {
         yield* write(
           runId,
           sql`
           UPDATE workflow_steps
-          SET thread_id = ${threadId}, environment_id = ${environment}, turn_id = ${turnId}
+          SET thread_id = ${threadId}, environment_id = ${environment}, turn_id = ${turnId},
+              pending_launch_json = NULL
           WHERE run_id = ${runId} AND name = ${name}
         `,
         );

@@ -48,6 +48,11 @@ export const AgentTurn = Schema.Struct({
 });
 export type AgentTurn = typeof AgentTurn.Type;
 
+export interface PendingAgentLaunch {
+  readonly environment: string;
+  readonly requestId: string;
+}
+
 export const AgentResult = Schema.Struct({
   /**
    * How the turn ended. `stopped` is someone ending it on purpose, which is not a reason to try
@@ -94,7 +99,13 @@ export class WorkflowAgents extends Context.Service<
       readonly issue?: IssueAddress | undefined;
       /** How a new thread starts. Refused with `thread`, which keeps how it started. */
       readonly launch?: AgentLaunch | undefined;
+      /** Save the linked launch's request ID before it leaves this environment. */
+      readonly rememberLaunch?: (launch: PendingAgentLaunch) => Effect.Effect<void>;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
+    /** Look up the original turn without starting a new one. */
+    readonly recoverLaunch?: (
+      launch: PendingAgentLaunch,
+    ) => Effect.Effect<AgentTurn | undefined, WorkflowAgentError>;
     /**
      * Wait for the turn to end and return what it produced. With `quiet`, a turn that ended
      * without the output it owes is waited past: its agent may be waiting to be woken, and

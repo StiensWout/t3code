@@ -256,6 +256,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         environment: thread === undefined ? options.environment : thread.environment,
         thread: thread?.threadId,
         issue: options.issue,
+        rememberLaunch: (launch) => run.store.rememberLaunch(run.runId, name, launch),
       })
       .pipe(
         Effect.provideContext(touches),
