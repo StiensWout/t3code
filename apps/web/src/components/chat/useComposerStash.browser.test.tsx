@@ -1,4 +1,9 @@
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
@@ -679,4 +684,79 @@ it("restores a stashed prompt without a chip for a file the composer already hol
   const chipIds = collectInlineContextIds(draft.prompt);
   const fileIds = new Set(draft.files.map((file) => `file_${file.id}`));
   expect(chipIds.filter((id) => !fileIds.has(id))).toEqual([]);
+});
+
+it("restores no stashed file into the slot of an image still preparing", async () => {
+  const target = DraftId.make("stash-restore-file-preparing-slot");
+  using _draft = {
+    [Symbol.dispose]: () => useComposerDraftStore.getState().clearComposerContent(target),
+  };
+  using _stash = {
+    [Symbol.dispose]: () => {
+      writePromptStashStorageForTest("");
+      removeLocalStorageItem(PROMPT_STASH_STORAGE_KEY);
+    },
+  };
+  useComposerDraftStore.getState().addFiles(
+    target,
+    Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS - 1 }, (_, index) => ({
+      type: "file" as const,
+      id: `notes-${index}`,
+      name: `notes-${index}.txt`,
+      mimeType: "text/plain",
+      sizeBytes: 1,
+      file: new File(["n"], `notes-${index}.txt`, { type: "text/plain" }),
+    })),
+  );
+  addPreparingComposerImages(target, [
+    {
+      id: "pasted",
+      name: "shot.png",
+      file: new File(["png"], "shot.png", { type: "image/png" }),
+      hidden: false,
+    },
+  ]);
+  using _preparing = {
+    [Symbol.dispose]: () => removePreparingComposerImages(target, new Set(["pasted"])),
+  };
+  usePromptStashStore.getState().stashEntry({
+    id: "stash-file-for-preparing-slot",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    prompt: "Summarise the report",
+    attachments: [],
+    files: [
+      {
+        id: "stashed-report",
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 4,
+        attachmentId: "uploaded-report",
+        environmentId: EnvironmentId.make("stash-env"),
+      },
+    ],
+    droppedImageNames: [],
+  });
+  const input: StashInput = {
+    ...queuedEditInput(target, { current: "" }),
+    readAttachmentDraft: () => ({
+      images: [],
+      files: useComposerDraftStore.getState().getComposerDraft(target)!.files,
+    }),
+  };
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <RestoreHarness input={input} />
+    </ToastProvider>,
+  );
+
+  await act(() => {
+    screen.container.querySelector("button")!.click();
+  });
+
+  await vi.waitFor(() => {
+    expect(usePromptStashStore.getState().entries).toEqual([]);
+  });
+  const files = useComposerDraftStore.getState().getComposerDraft(target)!.files;
+  expect(files.map((file) => file.id)).not.toContain("stashed-report");
+  expect(files).toHaveLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS - 1);
 });
