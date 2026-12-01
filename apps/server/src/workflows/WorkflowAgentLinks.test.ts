@@ -486,3 +486,63 @@ it.effect("a cancellation stop asks once and distinguishes missing turns from li
     }
   }),
 );
+
+it.effect.each([
+  {
+    name: "active continuation",
+    runId: "turn-2",
+    status: "running",
+    timedOut: true,
+    outcome: "stopped",
+  },
+  {
+    name: "pending recovery",
+    runId: "turn-1",
+    status: "cancelled",
+    timedOut: true,
+    outcome: "pending",
+  },
+  {
+    name: "settled continuation",
+    runId: "turn-2",
+    status: "completed",
+    timedOut: false,
+    outcome: "ended",
+  },
+  {
+    name: "continuation cut again",
+    runId: "turn-2",
+    status: "running",
+    timedOut: true,
+    outcome: "retry",
+  },
+] as const)("cancels work on an older peer with $name", ({ runId, status, timedOut, outcome }) =>
+  Effect.gen(function* () {
+    // Older peers interrupt the exact turn, but their wait already follows restarts.
+    const there = peer({
+      t3_thread_interrupt: [
+        { ...waited, status: "cancelled" },
+        {
+          ...waited,
+          runId: "turn-2",
+          status: outcome === "retry" ? "cancelled" : "interrupt_requested",
+        },
+      ],
+      t3_thread_wait: [{ ...waited, runId, status, timedOut }],
+    });
+    const stop = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+      links.interrupt("thread-1", "env-b", "turn-1", { once: true }),
+    ).pipe(Effect.provide(there.layer));
+    if (outcome === "pending" || outcome === "retry") {
+      assert.isFalse((yield* Effect.flip(stop)).final ?? false);
+    } else {
+      assert.strictEqual(yield* stop, outcome);
+    }
+    const calls = there.calls.map(({ tool, arguments: args }) => [tool, args.runId]);
+    assert.deepStrictEqual(calls, [
+      ["t3_thread_interrupt", "turn-1"],
+      ["t3_thread_wait", "turn-1"],
+      ...(outcome === "stopped" || outcome === "retry" ? [["t3_thread_interrupt", "turn-2"]] : []),
+    ]);
+  }),
+);
