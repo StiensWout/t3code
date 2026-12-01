@@ -29,6 +29,14 @@ const peer = (answers: Record<string, ReadonlyArray<unknown>>, enabled = true) =
       PeerMcpClient.PeerMcpClient.of({
         call: (input) =>
           Effect.suspend(() => {
+            if (input.tool === "t3_thread_interrupt_recovery" && !left.has(input.tool)) {
+              return Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Tool 't3_thread_interrupt_recovery' not found",
+                }),
+              );
+            }
             calls.push({
               environmentId: input.environmentId,
               tool: input.tool,

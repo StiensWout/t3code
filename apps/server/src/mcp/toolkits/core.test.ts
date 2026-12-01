@@ -1364,21 +1364,35 @@ function scheduledTask(id: string, runtimeMode: "auto" | "full-access"): never {
   } as never;
 }
 
-it.effect.each(["t3_thread_interrupt", "t3_workflow_stop"])(
+it.effect.each(["t3_thread_interrupt", "t3_thread_interrupt_recovery", "t3_workflow_stop"])(
   "a caller cannot use %s on a thread that runs above its own modes",
   (toolName) =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
+      const scope = clientScope("auto");
+      const invocation =
+        toolName === "t3_thread_interrupt_recovery"
+          ? {
+              ...scope,
+              client: {
+                sessionId: "linked-peer",
+                label: "Linked peer",
+                access: "auto" as const,
+                linked: true,
+              },
+            }
+          : scope;
       const result = yield* server
         .callTool({
           name: toolName,
           arguments: {
             threadId: "full-access-thread",
+            ...(toolName === "t3_thread_interrupt_recovery" ? { runId: "workflow-turn" } : {}),
             ...(toolName === "t3_workflow_stop" ? { subagentId: "workflow-coordinator" } : {}),
           },
         })
         .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
       expect(declaredFailure(result)).toMatchObject({ code: "runtime_mode_escalation_denied" });

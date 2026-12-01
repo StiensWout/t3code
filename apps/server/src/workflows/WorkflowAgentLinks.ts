@@ -39,7 +39,7 @@ const LIMITS = { runtimeMode: "full-access", interactionMode: "default" } as con
 const WAIT_PIECE = Duration.seconds(50);
 
 const mayHaveRestartContinuation = (status: string) =>
-  status === "cancelled" || status === "failed";
+  status === "cancelled" || status === "completed" || status === "failed";
 
 /** The link is gone or the thread is: asking again cannot help. */
 const isFinal = (error: OrchestratorMcpFailure) =>
@@ -346,8 +346,8 @@ export const make = Effect.gen(function* () {
     options?: Parameters<Service["interrupt"]>[1],
   ) => {
     const tool = "t3_thread_interrupt";
-    const stop = (target: string | undefined) =>
-      callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
+    const stop = (target: string | undefined, interruptTool = tool) =>
+      callPeer(environment, interruptTool, OrchestratorMcpThreadInterruptResult, {
         threadId,
         ...(target === undefined ? {} : { runId: target }),
         reason: "Its workflow run was cancelled",
@@ -357,24 +357,41 @@ export const make = Effect.gen(function* () {
       message: `Restart recovery has not settled for thread ${threadId}.`,
     });
     const request = Effect.gen(function* () {
-      let stopped = yield* stop(runId);
+      if (runId === undefined) {
+        const stopped = yield* stop(undefined);
+        return stopped.status === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
+      }
+      const recoveryTool = "t3_thread_interrupt_recovery";
+      const recovered = yield* stop(runId, recoveryTool).pipe(
+        Effect.map(Option.some),
+        Effect.catch((error) =>
+          error.code === "invalid_request" && error.message === `Tool '${recoveryTool}' not found`
+            ? Effect.succeed(Option.none())
+            : Effect.fail(error),
+        ),
+      );
+      if (Option.isSome(recovered)) {
+        return recovered.value.status === "interrupt_requested"
+          ? ("stopped" as const)
+          : ("ended" as const);
+      }
+
       // Older peers interrupt only the exact run, but their wait already follows recovery.
-      if (
-        runId !== undefined &&
-        stopped.runId === runId &&
-        mayHaveRestartContinuation(stopped.status)
-      ) {
-        const waited = yield* callPeer(
-          environment,
-          "t3_thread_wait",
-          OrchestratorMcpThreadWaitResult,
-          {
-            threadId,
-            runId,
-            timeoutMs: 1,
-          },
-        );
-        if (!waited.timedOut) return "ended" as const;
+      const probe = () =>
+        callPeer(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
+          threadId,
+          runId,
+          timeoutMs: 1,
+        });
+      // A legacy wait can see a failed continuation before the retry is recorded.
+      const settled = (waited: OrchestratorMcpThreadWaitResult) =>
+        !waited.timedOut &&
+        waited.runId !== null &&
+        (waited.status !== "failed" || waited.runId === runId);
+      let stopped = yield* stop(runId);
+      if (stopped.runId === runId && mayHaveRestartContinuation(stopped.status)) {
+        const waited = yield* probe();
+        if (settled(waited)) return "ended" as const;
         if (
           waited.runId === null ||
           waited.runId === runId ||
@@ -386,6 +403,7 @@ export const make = Effect.gen(function* () {
           Effect.mapError((error) => (error.code === "run_not_found" ? recoveryPending : error)),
         );
         if (stopped.runId === waited.runId && mayHaveRestartContinuation(stopped.status)) {
+          if (stopped.status === "completed" && settled(yield* probe())) return "ended" as const;
           return yield* recoveryPending;
         }
       }

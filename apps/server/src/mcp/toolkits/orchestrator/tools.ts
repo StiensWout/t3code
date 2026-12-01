@@ -36,6 +36,7 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
+  RunId,
   ThreadMetadataMcpUpdateInput,
   ThreadMetadataMcpUpdateResult,
   TrimmedNonEmptyString,
@@ -323,6 +324,21 @@ const ThreadInterruptTool = Tool.make("t3_thread_interrupt", {
   .annotate(Tool.Title, "Interrupt a T3 thread")
   .annotate(Tool.Destructive, true);
 
+const ThreadInterruptRecoveryTool = Tool.make("t3_thread_interrupt_recovery", {
+  description: "Interrupt a linked workflow turn, following its restart continuations.",
+  parameters: Schema.Struct({
+    threadId: OrchestratorMcpThreadInterruptInput.fields.threadId,
+    runId: RunId,
+    reason: OrchestratorMcpThreadInterruptInput.fields.reason,
+  }),
+  success: OrchestratorMcpThreadInterruptResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
   description:
     "Move THIS thread with its code and edits. Call this even if the destination is unlinked or unknown: the move card handles linking. Stop at a safe point when the user is leaving. `environmentId` suggests a machine. Call this instead of asking in chat, then end your turn. Put remaining work in `continuationPrompt`.",
@@ -397,6 +413,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadSendTool,
   ThreadWaitTool,
   ThreadInterruptTool,
+  ThreadInterruptRecoveryTool,
   EnvironmentLinksTool,
   EnvironmentLinkTool,
   EnvironmentUnlinkTool,

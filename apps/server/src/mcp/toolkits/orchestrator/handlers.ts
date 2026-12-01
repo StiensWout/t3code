@@ -276,6 +276,20 @@ const handlers = {
         return yield* service.interruptThread(scope, input);
       }),
   ),
+  t3_thread_interrupt_recovery: McpToolAccess.writesThreads(
+    (input) => [input.threadId],
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (scope.client?.linked !== true)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only a linked environment can interrupt a workflow turn's restart recovery.",
+          });
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.interruptThread(scope, { ...input, followRestart: true });
+      }),
+  ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 
 export const layer = McpToolAccess.toLayer(OrchestratorToolkit, handlers);

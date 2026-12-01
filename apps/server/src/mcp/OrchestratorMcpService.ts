@@ -239,7 +239,7 @@ export interface OrchestratorMcpServiceShape {
   ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
   readonly interruptThread: (
     scope: McpInvocationScope,
-    input: OrchestratorMcpThreadInterruptInput,
+    input: OrchestratorMcpThreadInterruptInput & { readonly followRestart?: boolean },
   ) => Effect.Effect<OrchestratorMcpThreadInterruptResult, OrchestratorMcpFailure>;
 }
 
@@ -3997,7 +3997,9 @@ const make = Effect.gen(function* () {
             operation: "thread-interrupt",
           }),
           threadId: input.threadId,
-          ...(input.runId === undefined ? {} : { runId: input.runId, followRestart: true }),
+          ...(input.runId === undefined
+            ? {}
+            : { runId: input.runId, followRestart: input.followRestart === true }),
           reason: agentStopReason(input.reason),
         })
         .pipe(
