@@ -15,9 +15,10 @@ const definition = (
 `;
 
 export function workflowSaveScenario(
-  timing: "matching the pending draft" | "after refusal",
+  timing: "undo before refusal" | "undo after refusal" | "disk update after refusal",
 ): NonNullable<Parameters<typeof test>[2]> {
   return async ({ t3, app, browser, screen }) => {
+    const matchingDisk = timing !== "disk update after refusal";
     await t3.project("demo");
     const setWorkflows = (enabled: boolean) =>
       runPromise(
@@ -98,7 +99,7 @@ export function workflowSaveScenario(
         "The file on disk does not load. The last version that did keeps running.",
         { exact: true },
       );
-      if (timing === "matching the pending draft") {
+      if (matchingDisk) {
         const submitted = await browser.evaluate(
           () => document.documentElement.dataset.workflowSaveSource ?? "",
         );
@@ -120,7 +121,7 @@ export function workflowSaveScenario(
         });
         await browser.keyboard.press("ControlOrMeta+z");
       };
-      if (timing === "after refusal") {
+      if (timing !== "undo after refusal") {
         await undo();
         await editor.filter({ hasNotText: ")export default" }).waitFor({ timeout: 5000 });
       }
@@ -130,20 +131,19 @@ export function workflowSaveScenario(
       });
       await refusal.waitFor();
 
-      if (timing === "after refusal") {
+      if (timing === "disk update after refusal") {
+        await expect(browser.locator("[data-marker-error]").first()).toBeHidden();
         await write("Notes updated on disk");
-      } else {
+      } else if (timing === "undo after refusal") {
         await expect(diskWarning).toBeVisible();
         await undo();
       }
       await expect
         .poll(editorText, { timeout: 5000 })
-        .toContain(
-          timing === "matching the pending draft" ? ")export default" : "Notes updated on disk",
-        );
+        .toContain(matchingDisk ? ")export default" : "Notes updated on disk");
       await diskWarning.waitFor({ state: "hidden" });
       await expect(refusal).toBeVisible();
-      if (timing === "matching the pending draft") await diskProblem.waitFor();
+      if (matchingDisk) await diskProblem.waitFor();
     } finally {
       await runPromise(FileSystem.FileSystem.use((fs) => fs.remove(FILE, { force: true })));
       await setWorkflows(previous);
