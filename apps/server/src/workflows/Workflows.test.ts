@@ -1136,14 +1136,10 @@ it.effect("reads step and question order when they share a timestamp", () =>
           [lint?.endedAt, build?.endedAt],
           [question?.askedAt, question?.askedAt],
         );
-        const before = lint?.endedSequence;
-        const asked = question?.openedSequence;
-        const after = build?.endedSequence;
-        assert.isNumber(before);
-        assert.isNumber(asked);
-        assert.isNumber(after);
-        assert.equal(asked, before! + 1);
-        assert.equal(after, asked! + 1);
+        assert.deepStrictEqual(
+          [lint?.endedSequence, question?.openedSequence, build?.endedSequence],
+          [1, 2, 3],
+        );
       }).pipe(Effect.ensuring(clock.open)),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
