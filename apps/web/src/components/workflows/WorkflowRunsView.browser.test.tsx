@@ -871,6 +871,61 @@ describe("WorkflowRunsView", () => {
       .toMatchTextContent(/lint.*build/);
   });
 
+  it("keeps only results recorded before a question from a quick group", async () => {
+    const justBefore = "2026-11-01T00:03:59.999Z";
+    const asked = { ...question, openedSequence: 2 };
+    const lint = {
+      ...step({
+        name: "lint",
+        kind: "step",
+        startedAt: justBefore,
+        endedAt: asked.askedAt,
+        result: "Lint passed",
+      }),
+      endedSequence: 1,
+    };
+    const build = {
+      ...step({
+        name: "build",
+        kind: "step",
+        startedAt: justBefore,
+        endedAt: asked.askedAt,
+        result: "Build passed",
+      }),
+      endedSequence: 3,
+    };
+    setup(
+      {
+        runs: [run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" })],
+        questions: [asked],
+      },
+      {
+        ship: [
+          lint,
+          build,
+          step({
+            name: "approve",
+            kind: "ask",
+            status: "running",
+            startedAt: justBefore,
+            endedAt: null,
+          }),
+        ],
+      },
+    );
+    await using _desktop = await desktop();
+    await using screen = await render(page("ship"));
+
+    const context = screen.getByRole("region", { name: "What happened" });
+    await expect.element(context).toHaveTextContent("Lint passed");
+    await expect.element(context).not.toHaveTextContent("Build passed");
+
+    state.snapshot = { ...state.snapshot, questions: [] };
+    await screen.rerender(page("ship"));
+    await expect.element(context).toHaveTextContent("approve");
+    await expect.element(context).not.toHaveTextContent("Lint passed");
+  });
+
   it("narrows to a kind picked from the counts, and shows the question above the steps", async () => {
     localStorage.removeItem(KIND_KEY);
     kindsAsked();
