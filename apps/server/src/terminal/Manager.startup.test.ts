@@ -13,6 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import * as ProcessRunner from "../processRunner.ts";
@@ -270,5 +271,62 @@ it.layer(services, { excludeTestServices: true })("terminal startup retention", 
         stop();
         expect(snapshots).toEqual([expect.objectContaining({ status: "running" })]);
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+});
+
+it.layer(services, { excludeTestServices: true })("terminal startup line input", (it) => {
+  it.effect.each(["join", "expire"] as const)(
+    "gives an overlong command a full wait after a typed startup answer (%s)",
+    (timing) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-terminal-line-" });
+        const probes = yield* Queue.unbounded<Deferred.Deferred<boolean>>();
+        const writes: string[] = [];
+        const manager = yield* makeWithOptions({
+          logsDir: path.join(cwd, "logs"),
+          shellResolver: () => "local-shell",
+          ptyAdapter: {
+            spawn: () =>
+              Effect.succeed({
+                ...fakePtyProcess(),
+                write: (data: string) => void writes.push(data),
+              }),
+          },
+          canonicalInput: () =>
+            Effect.gen(function* () {
+              const probe = yield* Deferred.make<boolean>();
+              yield* Queue.offer(probes, probe);
+              return yield* Deferred.await(probe);
+            }),
+        }).pipe(Effect.provideService(SpawnExecutableResolution, (command) => command));
+        const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+        yield* manager.open({ ...target, cwd });
+        const answerProbe = (canonical: boolean) =>
+          Queue.take(probes).pipe(Effect.flatMap((probe) => Deferred.succeed(probe, canonical)));
+        const long = `echo ${"x".repeat(5_000)}\r`;
+
+        yield* manager.write({ ...target, data: "y\r" });
+        yield* answerProbe(true);
+        const typed = timing === "expire" ? ["y\r", "z\r"] : ["y\r"];
+        if (timing === "expire") {
+          // The watch gives up with the shell still reading lines: typing goes straight through.
+          yield* TestClock.adjust("60 seconds");
+          yield* Queue.take(probes);
+          yield* manager.write({ ...target, data: "z\r" });
+          expect(yield* Queue.size(probes)).toBe(0);
+        } else {
+          yield* TestClock.adjust("50 seconds");
+        }
+        const pending = yield* manager
+          .write({ ...target, data: long })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        if (timing === "join") yield* TestClock.adjust("20 seconds");
+        expect(writes).toEqual(typed);
+        yield* answerProbe(false);
+        yield* Fiber.join(pending);
+        expect(writes).toEqual([...typed, long]);
+      }).pipe(Effect.provide([TestClock.layer(), Layer.succeed(HostProcess.Platform, "linux")])),
   );
 });
