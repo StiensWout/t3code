@@ -2143,7 +2143,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     // A UTF-16 code unit is at most three UTF-8 bytes, so keystrokes skip the scan.
     data.length * 3 > canonicalLineBytes &&
     data.split(/[\r\n]/).some((line) => Buffer.byteLength(line) > canonicalLineBytes);
-  // `true` once a shell has been sent input; a Deferred while its first input waits for raw mode,
+  // `true` once a shell has been seen reading raw; a Deferred from its first input until then,
   // which resolves `false` when the shell is still reading whole lines at the deadline.
   const firstInputs = new WeakMap<PtyAdapter.PtyProcess, Deferred.Deferred<boolean> | true>();
   // Long enough for slow startup files; a shell with no line editor never reads raw.
@@ -2152,6 +2152,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const watchRawInput = Effect.fnUntraced(function* (
     session: TerminalSessionState,
     process: PtyAdapter.PtyProcess,
+    retryAfterDeadline: boolean,
   ) {
     const raw = Deferred.makeUnsafe<boolean>();
     let changed = Deferred.makeUnsafe<void>();
@@ -2174,8 +2175,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           stopData();
           stopExit();
           const ready = Exit.isSuccess(exit) && Option.isSome(exit.value);
-          // A write that gave up leaves the next one to look again.
-          if (ready) firstInputs.set(process, true);
+          // A write that gave up leaves the next one to look again; keystrokes stop looking.
+          if (ready || !retryAfterDeadline) firstInputs.set(process, true);
           else firstInputs.delete(process);
           Deferred.doneUnsafe(raw, Effect.succeed(ready));
         }),
@@ -4141,7 +4142,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       if (!input.reply) {
         const overlong = exceedsCanonicalLine(input.data);
         const raw =
-          firstInputs.get(process) ?? (overlong ? yield* watchRawInput(session, process) : true);
+          firstInputs.get(process) ??
+          (canonicalLineBytes === undefined
+            ? true
+            : yield* watchRawInput(session, process, overlong));
         firstInputs.set(process, raw);
         if (overlong && raw !== true) {
           const ready = yield* Deferred.await(raw);
