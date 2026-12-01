@@ -14,106 +14,132 @@ const definition = (
 // ${comment}
 `;
 
-test(
-  "Undoing a pending edit shows the current file once the save is refused",
-  WEB,
-  async ({ t3, app, browser, screen }) => {
-    await t3.project("demo");
-    const setWorkflows = (enabled: boolean) =>
-      runPromise(
-        Effect.gen(function* () {
-          const client = yield* rpcClient(T3_HOME, app.baseUrl ?? "");
-          const previous = (yield* client["server.getSettings"]({})).workflowsEnabled;
-          yield* client["server.updateSettings"]({ patch: { workflowsEnabled: enabled } });
-          return previous;
-        }).pipe(Effect.scoped),
+for (const timing of ["before refusal", "matching the pending draft", "after refusal"] as const) {
+  test(
+    `Undoing a pending edit follows a disk update ${timing}`,
+    WEB,
+    async ({ t3, app, browser, screen }) => {
+      await t3.project("demo");
+      const setWorkflows = (enabled: boolean) =>
+        runPromise(
+          Effect.gen(function* () {
+            const client = yield* rpcClient(T3_HOME, app.baseUrl ?? "");
+            const previous = (yield* client["server.getSettings"]({})).workflowsEnabled;
+            yield* client["server.updateSettings"]({ patch: { workflowsEnabled: enabled } });
+            return previous;
+          }).pipe(Effect.scoped),
+        );
+      const write = (comment: string) =>
+        runPromise(
+          FileSystem.FileSystem.use((fs) => fs.writeFileString(FILE, definition(comment))),
+        );
+      await runPromise(
+        FileSystem.FileSystem.use((fs) =>
+          fs.makeDirectory(`${T3_HOME}/workflows`, { recursive: true }),
+        ),
       );
-    const write = (comment: string) =>
-      runPromise(FileSystem.FileSystem.use((fs) => fs.writeFileString(FILE, definition(comment))));
-    await runPromise(
-      FileSystem.FileSystem.use((fs) =>
-        fs.makeDirectory(`${T3_HOME}/workflows`, { recursive: true }),
-      ),
-    );
-    await write("Original notes");
-    const previous = await setWorkflows(true);
-    try {
-      await browser.addInitScript(() => {
-        // Hold the real request until the editor has seen the external write and undone the draft.
-        const send = WebSocket.prototype.send;
-        WebSocket.prototype.send = function (data) {
-          if (typeof data !== "string" || !data.includes('"workflows.saveDefinition"')) {
-            return send.call(this, data);
-          }
-          document.addEventListener("release-workflow-save", () => send.call(this, data), {
-            once: true,
-          });
-          document.documentElement.dataset.workflowSave = "pending";
-        };
-      });
-      await t3.open("/workflows?definitions=true&file=notes.ts");
-      const editor = browser.locator('[contenteditable="true"]');
-      await editor.waitFor();
-      await browser.evaluate(() => {
-        for (const host of document.querySelectorAll("*")) {
-          const input = host.shadowRoot?.querySelector<HTMLElement>('[contenteditable="true"]');
-          if (!input) continue;
-          input.focus();
-          const range = document.createRange();
-          range.selectNodeContents(input.querySelector("[data-line]") ?? input);
-          range.collapse(true);
-          const selection = document.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-          break;
-        }
-        return null;
-      });
-      await browser.keyboard.type(")");
-      await screen.getByText("Unsaved changes", { exact: true }).waitFor();
-      const editorText = () =>
-        browser.evaluate(() => {
-          for (const host of document.querySelectorAll("*")) {
-            const content = host.shadowRoot?.querySelector("[data-content]");
-            if (content) return content.textContent ?? "";
-          }
-          return "";
+      await runPromise(
+        FileSystem.FileSystem.use((fs) =>
+          fs.writeFileString(FILE, definition("Original notes").replace("\n", "\r\n")),
+        ),
+      );
+      const previous = await setWorkflows(true);
+      try {
+        await browser.addInitScript(() => {
+          // Hold the real request until the editor has seen the external write and undone the draft.
+          const send = WebSocket.prototype.send;
+          WebSocket.prototype.send = function (data) {
+            if (typeof data !== "string" || !data.includes('"workflows.saveDefinition"')) {
+              return send.call(this, data);
+            }
+            document.addEventListener("release-workflow-save", () => send.call(this, data), {
+              once: true,
+            });
+            document.documentElement.dataset.workflowSave = "pending";
+          };
         });
-      if (!(await editorText()).includes(")export default")) {
-        throw new Error("The draft did not contain the invalid edit.");
-      }
-      await screen.getByRole("button", "Save", { exact: true }).click();
-      await browser.locator('html[data-workflow-save="pending"]').waitFor();
-
-      await write("Notes updated on disk");
-      await screen
-        .getByText("The file changed on disk while you were editing.", { exact: false })
-        .waitFor();
-      await browser.evaluate(() => {
-        for (const host of document.querySelectorAll("*")) {
-          const input = host.shadowRoot?.querySelector<HTMLElement>('[contenteditable="true"]');
-          if (input) {
+        await t3.open("/workflows?definitions=true&file=notes.ts");
+        const editor = browser.locator('[contenteditable="true"]');
+        await editor.waitFor();
+        await browser.evaluate(() => {
+          for (const host of document.querySelectorAll("*")) {
+            const input = host.shadowRoot?.querySelector<HTMLElement>('[contenteditable="true"]');
+            if (!input) continue;
             input.focus();
+            const range = document.createRange();
+            range.selectNodeContents(input.querySelector("[data-line]") ?? input);
+            range.collapse(true);
+            const selection = document.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
             break;
           }
+          return null;
+        });
+        await browser.keyboard.type(")");
+        await screen.getByText("Unsaved changes", { exact: true }).waitFor();
+        const editorText = () =>
+          browser.evaluate(() => {
+            for (const host of document.querySelectorAll("*")) {
+              const content = host.shadowRoot?.querySelector("[data-content]");
+              if (content) return content.textContent ?? "";
+            }
+            return "";
+          });
+        if (!(await editorText()).includes(")export default")) {
+          throw new Error("The draft did not contain the invalid edit.");
         }
-        return null;
-      });
-      await browser.keyboard.press("ControlOrMeta+z");
-      await editor.filter({ hasNotText: ")export default" }).waitFor({ timeout: 5000 });
-      await browser.evaluate(() => document.dispatchEvent(new Event("release-workflow-save")));
-      await screen
-        .getByText("Not saved. Nothing changed on the server.", { exact: true })
-        .waitFor();
+        await screen.getByRole("button", "Save", { exact: true }).click();
+        await browser.locator('html[data-workflow-save="pending"]').waitFor();
 
-      await app.screenshot("workflow-after-refused-save");
-      await expect.poll(editorText, { timeout: 5000 }).toContain("Notes updated on disk");
-      await screen
-        .getByText("The file changed on disk while you were editing.", { exact: false })
-        .waitFor({ state: "hidden" });
-    } finally {
-      await runPromise(FileSystem.FileSystem.use((fs) => fs.remove(FILE, { force: true })));
-      await setWorkflows(previous);
-    }
-  },
-);
+        const diskWarning = screen.getByText("The file changed on disk while you were editing.", {
+          exact: false,
+        });
+        const diskProblem = screen.getByText(
+          "The file on disk does not load. The last version that did keeps running.",
+          { exact: true },
+        );
+        if (timing === "matching the pending draft") {
+          await runPromise(
+            FileSystem.FileSystem.use((fs) =>
+              fs.writeFileString(FILE, `)${definition("Original notes")}`),
+            ),
+          );
+          await diskProblem.waitFor();
+        } else if (timing === "before refusal") {
+          await write("Notes updated on disk");
+          await diskWarning.waitFor();
+        }
+        await browser.evaluate(() => {
+          for (const host of document.querySelectorAll("*")) {
+            const input = host.shadowRoot?.querySelector<HTMLElement>('[contenteditable="true"]');
+            if (input) {
+              input.focus();
+              break;
+            }
+          }
+          return null;
+        });
+        await browser.keyboard.press("ControlOrMeta+z");
+        await editor.filter({ hasNotText: ")export default" }).waitFor({ timeout: 5000 });
+        await browser.evaluate(() => document.dispatchEvent(new Event("release-workflow-save")));
+        await screen
+          .getByText("Not saved. Nothing changed on the server.", { exact: true })
+          .waitFor();
+
+        if (timing === "after refusal") await write("Notes updated on disk");
+        await app.screenshot("workflow-after-refused-save");
+        await expect
+          .poll(editorText, { timeout: 5000 })
+          .toContain(
+            timing === "matching the pending draft" ? ")export default" : "Notes updated on disk",
+          );
+        await diskWarning.waitFor({ state: "hidden" });
+        if (timing === "matching the pending draft") await diskProblem.waitFor();
+      } finally {
+        await runPromise(FileSystem.FileSystem.use((fs) => fs.remove(FILE, { force: true })));
+        await setWorkflows(previous);
+      }
+    },
+  );
+}
