@@ -2,7 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, OrchestratorMcpFailure, ProjectId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -21,6 +21,9 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import { checkTriggers, daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
 import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
@@ -39,6 +42,7 @@ import {
   within,
   workflow,
 } from "./workflow.ts";
+import * as AgentServices from "./WorkflowAgents.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
@@ -1009,6 +1013,14 @@ const stampedBetween = (stamp: string, from: DateTime.Utc, to: DateTime.Utc) => 
   return DateTime.toEpochMillis(from) <= at && at <= DateTime.toEpochMillis(to);
 };
 
+const pendingMigration = "../persistence/Migrations/123_WorkflowPendingAgentLaunch.ts";
+const pendingLaunchMigration =
+  "PendingAgentLaunch" in AgentServices
+    ? Effect.promise(
+        () => import(pendingMigration) as Promise<{ default: typeof WorkflowsMigration }>,
+      ).pipe(Effect.flatMap((migration) => migration.default))
+    : Effect.void;
+
 const harness = Effect.fnUntraced(function* (
   store?: typeof WorkflowStore.layer,
   agentService: (agents: ReturnType<typeof fakeAgents>) => WorkflowAgents["Service"] = (agents) =>
@@ -1025,6 +1037,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.andThen(WorkflowPoolsMigration),
       Effect.andThen(WorkflowRunSubjectMigration),
       Effect.andThen(WorkflowOpenedRunReceiptsMigration),
+      Effect.andThen(pendingLaunchMigration),
     ),
     database,
   );
@@ -2275,6 +2288,94 @@ it.effect("stops a cancelled workflow's agent when its linked environment return
           "failed",
         );
       }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("stops a linked agent after the launch reply and its retries are lost", () =>
+  Effect.gen(function* () {
+    const accepted = yield* Deferred.make<void>();
+    const dropReply = yield* Deferred.make<void>();
+    const origin = EnvironmentId.make("workflow-origin");
+    let online = false;
+    let agentStatus: "idle" | "running" | "interrupted" = "idle";
+    let dropped = 0;
+    const turn = { threadId: "linked-thread", runId: "linked-turn" };
+    const peer = PeerMcpClient.PeerMcpClient.of({
+      call: (request) =>
+        Effect.gen(function* () {
+          if (request.tool === "t3_thread_launch" && agentStatus === "idle") {
+            // The peer starts the agent before the connection loses the reply.
+            agentStatus = "running";
+            yield* Deferred.succeed(accepted, undefined);
+            yield* Deferred.await(dropReply);
+          }
+          if (!online) {
+            dropped++;
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The linked environment stopped responding.",
+            });
+          }
+          if (request.tool === "t3_thread_launch_lookup") {
+            // A retry returns the thread the peer already created under the request key.
+            // oxlint-disable-next-line t3code/no-inline-schema-compile -- The fixture receives the response schema from each request.
+            return yield* Schema.decodeEffect(request.success)({
+              ...turn,
+              link: "http://localhost/threads/linked-thread",
+              projectId: "linked-project",
+              modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+              status: agentStatus,
+            }).pipe(Effect.orDie);
+          }
+          if (
+            request.tool === "t3_thread_interrupt" &&
+            request.arguments.threadId === turn.threadId
+          ) {
+            agentStatus = "interrupted";
+            // oxlint-disable-next-line t3code/no-inline-schema-compile -- The fixture receives the response schema from each request.
+            return yield* Schema.decodeEffect(request.success)({
+              ...turn,
+              status: "interrupt_requested",
+            }).pipe(Effect.orDie);
+          }
+          return yield* Effect.die(`Unexpected peer request: ${request.tool}`);
+        }),
+    });
+    const link = Layer.mock(PeerLinks.PeerLinks);
+    const generation = () => Effect.succeed("link");
+    const linked = yield* WorkflowAgentLinks.make.pipe(
+      Effect.provideService(PeerMcpClient.PeerMcpClient, peer),
+      Effect.provide(link({ enabled: Effect.succeed(true), generation })),
+    );
+    const { boot, clock } = yield* harness(undefined, () => ({
+      ...linked,
+      start: (input) => linked.start(input, "linked", input.key, origin),
+      result: (turn, options) => linked.result(turn, "linked", options),
+      interrupt: (target, options) =>
+        linked.interrupt(target.threadId, "linked", target.turnId, options),
+    }));
+
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "fix",
+          { project: "linked-project", environment: "linked" },
+          { idempotencyKey: "lost-launch-reply" },
+        );
+        yield* Deferred.await(accepted);
+        yield* clock.close;
+        yield* workflows.cancel(runId);
+        yield* Deferred.succeed(dropReply, undefined);
+        yield* TestClock.adjust("65 seconds");
+        assert.isAtLeast(dropped, 6);
+        assert.equal((yield* workflows.get(runId)).run.status, "cancelled");
+
+        online = true;
+        yield* workflows.sweep;
+        expect(agentStatus).toBe("interrupted");
+      }).pipe(Effect.ensuring(clock.open)),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
