@@ -2279,6 +2279,64 @@ it.effect("stops a cancelled workflow's agent when its linked environment return
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect.each(["before", "after"])("stops a paused agent cancelled %s reconnection", (when) =>
+  Effect.gen(function* () {
+    const turn = { threadId: "linked-thread", environment: "linked", turnId: "linked-turn" };
+    const agentEnded = yield* Deferred.make<AgentResult>();
+    let connected = false;
+    const remote: WorkflowAgents["Service"] = {
+      start: () => Effect.succeed(turn),
+      result: () =>
+        connected
+          ? Deferred.await(agentEnded)
+          : Effect.fail(
+              new WorkflowAgentError({ reason: "The linked environment stopped responding." }),
+            ),
+      interrupt: (target) =>
+        target.threadId !== turn.threadId || target.turnId !== turn.turnId
+          ? Effect.succeed("ended")
+          : Deferred.succeed(agentEnded, {
+              ending: "stopped",
+              detail: "interrupted",
+              reply: "",
+            }).pipe(Effect.map((stopped) => (stopped ? "stopped" : "ended"))),
+    };
+    const { boot } = yield* harness(undefined, () => ({
+      ...remote,
+      interrupt: (target) =>
+        connected
+          ? remote.interrupt(target)
+          : Effect.fail(new WorkflowAgentError({ reason: "The linked environment is offline." })),
+    }));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "fix",
+          { project: "linked-project", environment: "linked" },
+          { idempotencyKey: "lost-agent-result" },
+        );
+        yield* workflows.waitFor(runId, status("paused"));
+        const step = (yield* workflows.get(runId)).steps.find((step) => step.name === "write");
+        assert.equal(step?.threadId, turn.threadId);
+
+        connected = when === "after";
+        yield* workflows.cancel(runId);
+        connected = true;
+        if (when === "before") yield* workflows.sweep;
+        // The peer can still finish the original work if cancellation leaves it running.
+        yield* Deferred.succeed(agentEnded, {
+          ending: "completed",
+          detail: "",
+          reply: "Finished the work",
+        });
+        expect((yield* remote.result(turn)).ending).toBe("stopped");
+      }),
+      [{ ...fix, resumeAfter: [] }],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("cancelling a run stops its agent, and a turn a person stopped is not tried again", () =>
   Effect.gen(function* () {
     const { boot, agents } = yield* harness();
