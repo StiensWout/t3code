@@ -1030,6 +1030,83 @@ it.layer(
       }).pipe(Effect.provide([TestClock.layer(), layerWithHostPlatform("linux")])),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "delivers a full long line after the user answers a shell startup prompt",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-terminal-startup-" });
+        const shell = path.join(cwd, "startup-canonical");
+        yield* fs.writeFileString(
+          shell,
+          `#!${process.execPath}
+const { execFileSync } = require("node:child_process");
+execFileSync("stty", ["icanon", "-echo"], { stdio: "inherit" });
+process.once("SIGUSR1", () => {
+  process.stdin.setRawMode(true);
+  process.stdout.write("Editor ready\\n");
+});
+let pending = "";
+process.stdin.setEncoding("utf8").on("data", (chunk) => {
+  pending += chunk;
+  for (let newline; (newline = pending.indexOf("\\n")) !== -1;) {
+    const line = pending.slice(0, newline);
+    pending = pending.slice(newline + 1);
+    if (line === "y") process.stdout.write("Starting editor\\n");
+    else process.stdout.write("Received " + Buffer.byteLength(line) + " bytes\\n");
+  }
+});
+process.stdout.write("Continue?\\n");
+`,
+        );
+        yield* fs.chmod(shell, 0o755);
+        const ptyAdapter = yield* PtyAdapter.PtyAdapter.pipe(Effect.provide(NodePtyAdapter.layer));
+        const editorReady = yield* Deferred.make<void>();
+        const output = yield* Queue.unbounded<string>();
+        const manager = yield* TerminalManager.makeWithOptions({
+          logsDir: path.join(cwd, "logs"),
+          ptyAdapter,
+          env: { ...process.env, T3CODE_TERMINAL_SHELL: shell },
+          canonicalInput: () => Deferred.isDone(editorReady).pipe(Effect.map((done) => !done)),
+        });
+        const unsubscribe = yield* manager.subscribe((event) =>
+          event.type === "output"
+            ? Queue.offer(output, event.data).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+        const pull = yield* Stream.fromQueue(output).pipe(Stream.splitLines, Stream.toPull);
+        const lines = Stream.fromPull(Effect.succeed(pull));
+        const waitFor = (prefix: string) =>
+          lines.pipe(
+            Stream.filter((line) => line.startsWith(prefix)),
+            Stream.runHead,
+          );
+        const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+        const { pid } = yield* manager.open(openInput({ cwd }));
+        yield* waitFor("Continue?");
+        yield* manager.write({ ...target, data: "y\n" });
+        yield* waitFor("Starting editor");
+
+        const pending = yield* manager
+          .write({ ...target, data: `${"x".repeat(5_000)}\n` })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        // The line editor starts only after the long line was sent to the canonical terminal.
+        process.kill(pid!, "SIGUSR1");
+        const received = yield* lines.pipe(
+          Stream.tap((line) =>
+            line === "Editor ready" ? Deferred.succeed(editorReady, undefined) : Effect.void,
+          ),
+          Stream.filter((line) => line.startsWith("Received ")),
+          Stream.runHead,
+        );
+        yield* Fiber.join(pending);
+        yield* manager.close(target);
+        expect(Option.getOrNull(received)).toBe("Received 5000 bytes");
+      }),
+  );
+
   it.effect("does not reserve the terminal when writing a paste start fails", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();
