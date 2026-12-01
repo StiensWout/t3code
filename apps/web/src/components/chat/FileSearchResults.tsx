@@ -140,7 +140,7 @@ export function FileSearchResults(props: {
                       {result.line}
                     </span>
                     <span className="line-clamp-3 break-words whitespace-pre-wrap text-muted-foreground">
-                      <MatchedLine text={result.preview?.trimEnd() ?? ""} matchers={matchers} />
+                      <MatchedLine text={result.preview ?? ""} matchers={matchers} />
                     </span>
                   </div>
                 ))}
