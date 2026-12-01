@@ -11,6 +11,7 @@ import type * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
+import { expect } from "vite-plus/test";
 
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
@@ -32,6 +33,7 @@ const withStore = <A, E>(
     E,
     WorkflowStore.WorkflowStore | MilestoneHub.MilestoneHub | SqlClient.SqlClient
   >,
+  { batchWrites = false } = {},
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -49,7 +51,7 @@ const withStore = <A, E>(
       ),
     );
     return yield* Effect.provide(
-      use,
+      batchWrites ? Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(use)) : use,
       WorkflowStore.layer.pipe(
         Layer.provideMerge(Layer.merge(migrated, MilestoneHub.layer)),
         Layer.provideMerge(database),
@@ -1016,6 +1018,7 @@ it.effect("a run waiting on you is listed however many runs started after it", (
       assert.isTrue(listed.has("old"));
       assert.isTrue(listed.has("paused"));
     }),
+    { batchWrites: true },
   ),
 );
 
@@ -1206,6 +1209,35 @@ it.effect("resumed runs show queue positions in the order they get their places 
   ),
 );
 
+it.effect.each([2, 1])("shared queue positions with pool limit %i", (sharedLimit) =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const { ask, pause, resume, leave } = yield* pools(["a", "b", "holder"]);
+      for (const [runId, name, size, pool] of [
+        ["a", "outer", 1, "other"],
+        ["a", "inner", sharedLimit, "shared"],
+        ["b", "only", 1, "shared"],
+      ] as const) {
+        yield* store.stepStarted(runId, name, "queue");
+        assert.isTrue(yield* ask(runId, name, size, pool));
+        yield* store.stepEnded(runId, name, "completed", null);
+        if (name !== "outer") yield* pause(runId);
+      }
+      assert.isTrue(yield* ask("holder", "outer", 1, "other"));
+      assert.isTrue(yield* ask("holder", "inner", sharedLimit, "shared"));
+      assert.deepStrictEqual(yield* resume("a"), []);
+      assert.deepStrictEqual(yield* resume("b"), []);
+      const queued = (yield* store.steps("b")).find((step) => step.name === "only");
+      assert.equal(queued?.status, "running");
+
+      assert.deepStrictEqual(yield* leave("holder", "inner"), ["b/only"]);
+      assert.isTrue(yield* store.placesReturning("a"));
+      expect(queued?.ahead).toBe(sharedLimit === 2 ? 0 : null);
+    }),
+  ),
+);
+
 it.effect("a resumed run takes back every place it had or none, ahead of whoever is queued", () =>
   withStore(
     Effect.gen(function* () {
@@ -1258,6 +1290,7 @@ it.effect("a resumed run holds nothing in one pool while it waits for a place in
 it.effect("a run waiting to come back is given no new place it queued for either", () =>
   withStore(
     Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
       const { ask, pause, resume, leave, held } = yield* pools(["a", "x", "y"]);
       assert.isTrue(yield* ask("a", "first", 1, "p"));
       assert.isTrue(yield* ask("x", "only", 1, "q"));
@@ -1265,9 +1298,10 @@ it.effect("a run waiting to come back is given no new place it queued for either
       yield* pause("a");
       assert.isTrue(yield* ask("y", "first", 1, "p"));
       assert.deepStrictEqual(yield* resume("a"), []);
-      // `q` frees up while `a` still waits for `p`: it goes to `y`, who is going.
-      assert.deepStrictEqual(yield* leave("x", "only"), []);
-      assert.isTrue(yield* ask("y", "second", 1, "q"));
+      yield* store.stepStarted("y", "second", "queue");
+      assert.isFalse(yield* ask("y", "second", 1, "q"));
+      assert.equal((yield* store.steps("y"))[0]?.ahead, 0);
+      assert.deepStrictEqual(yield* leave("x", "only"), ["y/second"]);
       assert.deepStrictEqual(yield* leave("y", "second"), []);
       assert.deepStrictEqual(yield* leave("y", "first"), ["a/first", "a/second"]);
       assert.deepStrictEqual(yield* held, ["a/first", "a/second"]);
