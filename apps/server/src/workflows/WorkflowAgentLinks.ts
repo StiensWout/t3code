@@ -363,11 +363,12 @@ export const make = Effect.gen(function* () {
       }
       const recoveryTool = "t3_thread_interrupt_recovery";
       const recovered = yield* stop(runId, recoveryTool).pipe(
-        Effect.map(Option.some),
-        Effect.catch((error) =>
-          error.code === "invalid_request" && error.message === `Tool '${recoveryTool}' not found`
-            ? Effect.succeed(Option.none())
-            : Effect.fail(error),
+        Effect.asSome,
+        Effect.catchIf(
+          (error) =>
+            error.code === "invalid_request" &&
+            error.message === `Tool '${recoveryTool}' not found`,
+          () => Effect.succeedNone,
         ),
       );
       if (Option.isSome(recovered)) {
