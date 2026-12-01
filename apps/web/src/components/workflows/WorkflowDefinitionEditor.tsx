@@ -137,7 +137,10 @@ function Surface({
   const [written, setWritten] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // The text a save in flight is writing, so its own echo from disk is told from a real change.
-  const [savingText, setSavingText] = useState<string | null>(null);
+  const [saveAttempt, setSaveAttempt] = useState<{ readonly text: string } | "refused" | null>(
+    null,
+  );
+  const savingText = saveAttempt === "refused" ? null : (saveAttempt?.text ?? null);
   const saving = savingText !== null;
   const [savedOnce, setSavedOnce] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -155,14 +158,25 @@ function Surface({
   const [seenRevision, setSeenRevision] = useState(revision);
   const editorRef = useRef<DefinitionEditor | null>(null);
   const dirty = edited !== null && edited !== baseline;
-  const adopt = () => {
+  const matchesBaseline = (text: string) =>
+    normalizeLineBreaks(text) === normalizeLineBreaks(baseline);
+  const followDisk = () => {
     setBaseline(source);
     setShown(fileOf(path, source, revision));
     setEdited(null);
-    setProblems([]);
     setStaleAt(null);
   };
-  if (source !== seen) {
+  const adopt = () => {
+    followDisk();
+    setProblems([]);
+  };
+  // Undo can leave the editor clean while it is still waiting to find out what the save wrote.
+  const refused = saveAttempt === "refused";
+  if (refused) setSaveAttempt(null);
+  if (refused && (stale || source !== seen) && (edited === null || matchesBaseline(edited))) {
+    setSeen(source);
+    followDisk();
+  } else if (source !== seen) {
     setSeen(source);
     // With nothing of the person's own in the editor, it follows the file.
     const change = diskChange({ source, baseline, dirty, saving: savingText });
@@ -182,16 +196,17 @@ function Surface({
     // Saving over a change on disk that was already shown is a choice. One that lands while this
     // save is out is not, and stays shown.
     const overwrote = staleAt;
-    setSavingText(edited);
+    setSaveAttempt({ text: edited });
     setFailure(null);
     const result = await save({ environmentId, input: { name, source: edited } });
-    setSavingText(null);
     if (result._tag === "Failure") {
+      setSaveAttempt(null);
       if (!isAtomCommandInterrupted(result)) setFailure(String(squashAtomCommandFailure(result)));
       return;
     }
     setProblems(result.value.problems);
     setWritten(result.value.changed);
+    setSaveAttempt(result.value.changed ? null : "refused");
     if (!result.value.changed) return;
     setBaseline(edited);
     setStaleAt((now) => staleAfterSave(now, overwrote));
@@ -324,8 +339,7 @@ function Surface({
             onEditChange={({ file }) => {
               // Undoing every edit over a change on disk leaves nothing of the person's own, so
               // the editor takes up the file as it is now. The editor keeps line breaks as `\n`.
-              const undone = normalizeLineBreaks(file.contents) === normalizeLineBreaks(baseline);
-              if (stale && !saving && undone) adopt();
+              if (stale && !saving && matchesBaseline(file.contents)) adopt();
               else setEdited(file.contents);
             }}
             options={{
