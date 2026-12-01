@@ -538,7 +538,7 @@ it.effect("a continued step saves its send request for turn-specific cancellatio
               requestId: "continued-send",
               generation: "link",
             });
-            return pending.generation;
+            return pending.generation ?? undefined;
           }),
       },
       "env-b",

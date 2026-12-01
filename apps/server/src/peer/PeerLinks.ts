@@ -832,10 +832,11 @@ const make = Effect.gen(function* () {
     names,
     get,
     unlink,
-    generation: (environmentId) =>
+    generation: Effect.fn("PeerLinks.generation")((environmentId) =>
       readRow(environmentId).pipe(
         Effect.map((row) => Option.getOrUndefined(Option.map(row, (link) => link.secret_name))),
       ),
+    ),
     resolve,
     recordOutcome,
     recordExpiry,
