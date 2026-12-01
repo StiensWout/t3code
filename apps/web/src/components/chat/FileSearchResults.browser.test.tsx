@@ -8,28 +8,28 @@ function marks(container: Element) {
 }
 
 describe("FileSearchResults", () => {
-  it("groups matches by file and highlights the pattern", async () => {
+  it("groups matches by file and highlights a pattern anchored at indentation and trailing spaces", async () => {
     await using screen = await render(
       <FileSearchResults
-        pattern="export const \w+"
+        pattern={'^ {4}export const footer = "outro";  $|^export const (heading|second)'}
         workspaceRoot={undefined}
         results={[
           { fileName: "src/one.ts", line: 1, preview: 'export const heading = "intro";' },
           { fileName: "src/two.ts", line: 4, preview: "export const second = 2;" },
-          { fileName: "src/one.ts", line: 3, preview: '    export const footer = "outro";' },
+          { fileName: "src/one.ts", line: 3, preview: '    export const footer = "outro";  ' },
         ]}
       />,
       { router: false },
     );
-    const sections = Array.from(screen.container.querySelectorAll("section"));
-    expect(sections.map((section) => section.textContent)).toEqual([
-      'src/one.ts2 matches1export const heading = "intro";3export const footer = "outro";',
-      "src/two.ts4export const second = 2;",
-    ]);
     expect(marks(screen.container)).toEqual([
       "export const heading",
-      "export const footer",
+      '    export const footer = "outro";  ',
       "export const second",
+    ]);
+    const sections = Array.from(screen.container.querySelectorAll("section"));
+    expect(sections.map((section) => section.textContent)).toEqual([
+      'src/one.ts2 matches1export const heading = "intro";3    export const footer = "outro";  ',
+      "src/two.ts4export const second = 2;",
     ]);
   });
 
