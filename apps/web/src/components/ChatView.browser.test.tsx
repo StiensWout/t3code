@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   IssueTrackerKind,
   ORCHESTRATION_V2_WS_METHODS,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -452,6 +453,80 @@ it("a question that opens while a stashed file is checked keeps a machine stash"
   );
   expect(usePromptStashStore.getState().entries).toHaveLength(1);
   usePromptStashStore.getState().takeEntry("stash-late-question");
+});
+
+it("keeps a preparing paste when restoring a stash would use its last attachment slot", async () => {
+  const thread = threadWithHistory("stash-preparing-slot", 1);
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  // The draft's files verify their uploads, which would otherwise hold every upload slot.
+  using _uploads = acceptAttachmentUploads();
+  const drafts = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => drafts.clearComposerContent(target) };
+  drafts.addFiles(
+    target,
+    Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS - 1 }, (_, index) => {
+      const id = `notes-${index}`;
+      return {
+        type: "file" as const,
+        id,
+        name: `${id}.txt`,
+        mimeType: "text/plain",
+        sizeBytes: 1,
+        file: null,
+        uploadedAttachmentId: id,
+        uploadEnvironmentId: ENVIRONMENT_ID,
+      };
+    }),
+  );
+  const stash = usePromptStashStore.getState();
+  const stashId = "stash-competing-for-paste-slot";
+  using _stash = { [Symbol.dispose]: () => stash.takeEntry(stashId) };
+  stash.stashEntry({
+    id: stashId,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    prompt: "Describe the older screenshot",
+    attachments: [
+      {
+        id: "older-screenshot",
+        name: "older.png",
+        mimeType: "image/png",
+        sizeBytes: PNG.byteLength,
+        dataUrl: `data:image/png;base64,${btoa(String.fromCharCode(...PNG))}`,
+      },
+    ],
+    droppedImageNames: [],
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const compressed = Promise.withResolvers<void>();
+  compression.gate = compressed.promise;
+  using _compression = { [Symbol.dispose]: () => (compression.gate = null) };
+  const editor = page.getByTestId("composer-editor");
+  await editor.click();
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(new File([PNG], "fresh.png", { type: "image/png" }));
+  editor
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  const fresh = page.getByRole("button", { name: "Preview fresh.png", exact: true });
+  await expect.element(fresh).toBeDisabled();
+  await page.getByRole("button", { name: /^Stashed prompts/ }).click();
+  await page.getByRole("button", { name: /^Restore stashed prompt/ }).click();
+  await act(() => compressed.resolve());
+  await expect.element(page.getByText("Preparing", { exact: true })).not.toBeInTheDocument();
+
+  expect(fresh.elements()).toHaveLength(1);
 });
 
 it("a new draft does not load its reserved thread before the server lists it", async () => {
