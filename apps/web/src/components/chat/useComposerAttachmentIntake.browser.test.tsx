@@ -63,15 +63,15 @@ function deferred<T>() {
 }
 
 // A clipboard image arrives as a new File named image.png on every paste.
-const pastedImage = (fill = 0) =>
-  new File([new Uint8Array(100).fill(fill)], "image.png", { type: "image/png" });
+const pastedImage = (fill = 0, name = "image.png") =>
+  new File([new Uint8Array(100).fill(fill)], name, { type: "image/png" });
 // Compression shrinks an image, so the draft's copy no longer matches the pasted bytes; images
 // with different pixels compress to different sizes.
 const compress = async (source: File) => {
   const [firstByte = 0] = new Uint8Array(await source.arrayBuffer());
   return {
     ok: true as const,
-    file: new File([new Uint8Array(60 + firstByte)], "image.png", { type: "image/png" }),
+    file: new File([new Uint8Array(60 + firstByte)], source.name, { type: "image/png" }),
     recompressed: true as const,
   };
 };
@@ -309,6 +309,27 @@ it("prepares a repeated paste without a tile, and still keeps a different image"
   expect(visiblePreparing(target)).toHaveLength(0);
   await act(() => different);
   expect(composerImagesRef.current).toHaveLength(2);
+
+  const slotsToFill = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - composerImagesRef.current.length - 1;
+  addImages(
+    Array.from({ length: slotsToFill }, (_, index) => {
+      const file = pastedImage(0, `attached-${index}.png`);
+      return {
+        type: "image",
+        id: file.name,
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        previewUrl: URL.createObjectURL(file),
+        file,
+      };
+    }),
+  );
+
+  await act(() => intake.addComposerAttachments([pastedImage(), pastedImage(11, "other.png")]));
+
+  expect(composerImagesRef.current).toHaveLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS);
+  expect(composerImagesRef.current.at(-1)?.name).toBe("other.png");
 });
 
 // The thread row's discard runs after the composer left that thread; a draft session's discard
