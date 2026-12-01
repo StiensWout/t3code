@@ -47,6 +47,12 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "invalid_request";
 
 // The other machine asleep or a dropped route is worth a few more tries before the run pauses.
+const unrecordedLink = () =>
+  new WorkflowAgentError({
+    reason:
+      "The original link was not recorded. The pending request cannot be checked automatically.",
+  });
+
 const retried = {
   schedule: Schedule.exponential("2 seconds"),
   times: 5,
@@ -222,10 +228,7 @@ export const make = Effect.gen(function* () {
               threadId: input.thread,
             });
       if (saved === undefined) {
-        return yield* new WorkflowAgentError({
-          reason:
-            "The original link was not recorded. The pending request cannot be checked automatically.",
-        });
+        return yield* unrecordedLink();
       }
       return saved;
     });
@@ -298,10 +301,7 @@ export const make = Effect.gen(function* () {
     threadId,
   }: PendingAgentLaunch) {
     if (generation == null) {
-      return yield* new WorkflowAgentError({
-        reason:
-          "The original link was not recorded. The pending request cannot be checked automatically.",
-      });
+      return yield* unrecordedLink();
     }
     const tool = "t3_thread_launch_lookup";
     const launched = yield* callPeer(
