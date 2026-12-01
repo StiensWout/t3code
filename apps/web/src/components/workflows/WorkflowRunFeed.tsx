@@ -478,9 +478,9 @@ export function WorkflowRunFeed({
         : null
     : focus;
   const shownBeat = beats.find((beat) => `step:${beat.name}` === shown);
-  const shownQuick = asking
-    ? quickBefore
-    : feed?.find((row) => row.kind === "quick" && `quick:${row.steps[0]?.name}` === shown);
+  const shownQuick = (feed ?? []).find(
+    (row) => row.kind === "quick" && `quick:${row.steps[0]?.name}` === shown,
+  );
   const shownQuickSteps =
     shownQuick?.kind === "quick"
       ? asking
