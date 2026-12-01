@@ -425,6 +425,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       ) : item.type === "file_search" && item.results?.length ? (
         <FileSearchResults
           pattern={item.pattern}
+          caseInsensitive={item.caseInsensitive}
           results={item.results}
           workspaceRoot={props.workspaceRoot}
         />

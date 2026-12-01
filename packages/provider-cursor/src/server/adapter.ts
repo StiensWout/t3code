@@ -1767,6 +1767,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   }) ?? null,
                 type: "file_search",
                 ...(pattern === undefined ? {} : { pattern }),
+                ...(toolCall.type === "grep" && toolCall.args.caseInsensitive !== undefined
+                  ? { caseInsensitive: toolCall.args.caseInsensitive }
+                  : {}),
                 ...(results.length === 0 ? {} : { results: [...results] }),
               };
               break;

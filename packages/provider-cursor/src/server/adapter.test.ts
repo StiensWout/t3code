@@ -1733,7 +1733,7 @@ describe("CursorAdapterV2", () => {
           callId: "grep-counts",
           toolCall: {
             type: "grep",
-            args: { pattern: "TODO", outputMode: "count" },
+            args: { pattern: "TODO", outputMode: "count", caseInsensitive: true },
             result: {
               status: "success",
               value: {
@@ -2011,6 +2011,7 @@ describe("CursorAdapterV2", () => {
         fileSearchItems.map((item) => ({
           pattern: item.pattern,
           status: item.status,
+          ...(item.caseInsensitive === undefined ? {} : { caseInsensitive: item.caseInsensitive }),
           results: item.results,
         })),
         [
@@ -2041,6 +2042,7 @@ describe("CursorAdapterV2", () => {
           {
             pattern: "TODO",
             status: "completed",
+            caseInsensitive: true,
             results: [
               { fileName: "src/a.ts", preview: "1 match" },
               { fileName: "src/b.ts", preview: "3 matches" },

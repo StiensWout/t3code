@@ -2086,6 +2086,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("file_search"),
     pattern: Schema.optional(Schema.String),
+    caseInsensitive: Schema.optional(Schema.Boolean),
     results: Schema.optional(Schema.Array(OrchestrationV2FileSearchResult)),
   }),
   Schema.Struct({
@@ -3002,6 +3003,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("file_search"),
     pattern: Schema.optional(Schema.String),
+    caseInsensitive: Schema.optional(Schema.Boolean),
     results: Schema.optional(Schema.Array(OrchestrationV2FileSearchResult)),
   }),
   Schema.Struct({

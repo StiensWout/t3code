@@ -21,17 +21,27 @@ function backtracksSafely(pattern: string) {
   );
 }
 
-// Provider patterns are ripgrep regexes; JavaScript reads most of them the same way. Every
-// matched line is known to match, so when the case-sensitive form misses any of them the
-// search was case-insensitive. A pattern JavaScript can't parse just goes unhighlighted.
+// Provider patterns are ripgrep regexes; JavaScript reads most of them the same way. A pattern
+// JavaScript can't parse just goes unhighlighted. When the provider doesn't say whether the
+// search ignored case, a matched line that only matches ignoring case shows that it did.
 function patternMatcher(
   pattern: string | undefined,
+  caseInsensitive: boolean | undefined,
   lines: ReadonlyArray<string>,
 ): RegExp | undefined {
   if (!pattern?.trim() || !backtracksSafely(pattern)) return undefined;
   try {
-    const caseSensitive = new RegExp(pattern);
-    return new RegExp(pattern, lines.every((line) => caseSensitive.test(line)) ? "g" : "gi");
+    const sensitive = new RegExp(pattern);
+    const insensitive = new RegExp(pattern, "i");
+    const ignoresCase =
+      caseInsensitive ??
+      lines.some(
+        (line) =>
+          line.length <= MAX_HIGHLIGHTED_LINE_CHARS &&
+          !sensitive.test(line) &&
+          insensitive.test(line),
+      );
+    return new RegExp(pattern, ignoresCase ? "gi" : "g");
   } catch {
     return undefined;
   }
@@ -79,6 +89,7 @@ const resultsClassName =
 
 export function FileSearchResults(props: {
   readonly pattern: string | undefined;
+  readonly caseInsensitive?: boolean | undefined;
   readonly results: ReadonlyArray<OrchestrationV2FileSearchResult>;
   readonly workspaceRoot: string | undefined;
 }) {
@@ -98,8 +109,9 @@ export function FileSearchResults(props: {
 
   const matcher = patternMatcher(
     props.pattern,
+    props.caseInsensitive,
     props.results.flatMap((result) =>
-      result.line !== undefined && result.preview?.trim() ? [result.preview.trim()] : [],
+      result.line !== undefined && result.preview ? [result.preview] : [],
     ),
   );
   return (
