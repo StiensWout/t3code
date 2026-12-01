@@ -616,10 +616,31 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const poolPlaceColumns = sql`p.seq, p.pool, p.size, p.run_id, p.name, p.state, r.status = 'paused' AS paused`;
   const poolPlaces = sql<PoolPlace>`
-    SELECT p.seq, p.pool, p.size, p.run_id, p.name, p.state, r.status = 'paused' AS paused
+    SELECT ${poolPlaceColumns}
     FROM workflow_pool_places p JOIN workflow_runs r ON r.run_id = p.run_id
     WHERE p.state != 'away' ORDER BY p.seq
+  `;
+
+  // Follow returning runs across pools, including those with an ordinary request in a pool we read.
+  // Use the (run_id, name) unique index to avoid building an index over all returning places.
+  const placesForPositions = (pools: ReadonlyArray<string>) => sql<PoolPlace>`
+    WITH RECURSIVE connected(pool) AS (
+      SELECT value FROM json_each(${jsonText(pools)})
+      UNION
+      SELECT back.pool FROM connected
+      CROSS JOIN workflow_pool_places p INDEXED BY workflow_pool_places_pool
+        ON p.pool = connected.pool AND p.state IN ('returning', 'queued')
+      JOIN workflow_runs r ON r.run_id = p.run_id AND r.status != 'paused'
+      JOIN workflow_pool_places back INDEXED BY sqlite_autoindex_workflow_pool_places_1
+        ON back.run_id = p.run_id AND back.state = 'returning'
+    )
+    SELECT ${poolPlaceColumns} FROM connected
+    CROSS JOIN workflow_pool_places p INDEXED BY workflow_pool_places_pool
+      ON p.pool = connected.pool AND p.state IN ('held', 'returning', 'queued')
+    JOIN workflow_runs r ON r.run_id = p.run_id
+    ORDER BY p.seq
   `;
 
   // A request goes in while the pool holds fewer than its limit and than the smallest limit of
@@ -655,10 +676,14 @@ export const make = Effect.gen(function* () {
       });
     /** Pools without room for a resumed run or a queued request, which let nobody behind in. */
     const closed = new Set<string>();
-    const ahead = new Map<string, number>();
-    const positions = new Map<PoolPlace["seq"], number>();
+    const ahead = new Map<string, number | null>();
+    const positionIn = (pool: string) => {
+      const count = ahead.get(pool);
+      return count === undefined ? 0 : count;
+    };
+    const positions = new Map<PoolPlace["seq"], number | null>();
     for (const [runId, back] of returning) {
-      for (const place of back) positions.set(place.seq, ahead.get(place.pool) ?? 0);
+      for (const place of back) positions.set(place.seq, positionIn(place.pool));
       if (Number(back[0]?.paused) === 1) {
         returning.delete(runId);
         continue;
@@ -676,7 +701,9 @@ export const make = Effect.gen(function* () {
       );
       // A run waiting to return only holds up queues in the pools it cannot enter.
       for (const [pool, want] of blocked.length === 0 ? wants : blocked) {
-        ahead.set(pool, (ahead.get(pool) ?? 0) + want.n);
+        const prior = positionIn(pool);
+        // A later run can pass this one if its pool frees while another stays blocked.
+        ahead.set(pool, prior === null || blocked.length > 1 ? null : prior + want.n);
       }
       if (blocked.length === 0) {
         for (const [pool, want] of wants) enter(pool, want.n, want.limit);
@@ -688,12 +715,12 @@ export const make = Effect.gen(function* () {
     }
     for (const place of places) {
       if (place.state !== "queued") continue;
-      const prior = ahead.get(place.pool) ?? 0;
+      const prior = positionIn(place.pool);
       positions.set(place.seq, prior);
-      if (Number(place.paused) === 1) continue;
-      ahead.set(place.pool, prior + 1);
       // Its run waits to come back, and would hold this place without going on.
-      if (returning.has(place.run_id) || closed.has(place.pool)) continue;
+      if (Number(place.paused) === 1 || returning.has(place.run_id)) continue;
+      if (prior !== null) ahead.set(place.pool, prior + 1);
+      if (closed.has(place.pool)) continue;
       if (!room(place.pool, 1, Number(place.size))) {
         closed.add(place.pool);
         continue;
@@ -1659,29 +1686,32 @@ export const make = Effect.gen(function* () {
         .withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql<
-              Omit<StepRow, "ahead"> & { readonly place_seq: PoolPlace["seq"] | null }
+              Omit<StepRow, "ahead"> & {
+                readonly place_seq: PoolPlace["seq"] | null;
+                readonly pool: string | null;
+              }
             >`
               SELECT s.name, s.kind,
                      CASE WHEN p.state = 'returning' THEN 'running' ELSE s.status END AS status,
                      s.attempts, s.detail, s.thread_id, s.environment_id, s.result_json, s.said,
                      s.started_at, CASE WHEN p.state IS NOT 'returning' THEN s.ended_at END AS ended_at,
-                     p.seq AS place_seq
+                     p.seq AS place_seq, p.pool
               FROM workflow_steps s
               LEFT JOIN workflow_pool_places p
                 ON s.kind = 'queue' AND p.run_id = s.run_id AND p.name = s.name
                 AND (p.state = 'returning' OR (p.state = 'queued' AND s.status = 'running'))
               WHERE s.run_id = ${runId} ORDER BY s.started_at, s.rowid
             `;
-            const { positions } = rows.some((row) => row.place_seq !== null)
-              ? planPlaces(yield* poolPlaces)
-              : { positions: new Map<PoolPlace["seq"], number>() };
-            return rows.map(({ place_seq, ...step }): StepRow => ({
+            const pools = rows.flatMap(({ pool }) => (pool === null ? [] : [pool]));
+            const positions =
+              pools.length > 0 ? planPlaces(yield* placesForPositions(pools)).positions : undefined;
+            return rows.map(({ place_seq, pool: _pool, ...step }): StepRow => ({
               ...step,
               ahead:
                 step.kind === "queue" && step.status === "running"
                   ? place_seq === null
                     ? 0
-                    : (positions.get(place_seq) ?? 0)
+                    : (positions?.get(place_seq) ?? null)
                   : null,
             }));
           }),

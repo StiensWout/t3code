@@ -196,14 +196,16 @@ const nthTry = (count: number, resolve: MessageResolver) =>
     ),
   );
 
-const queuedText = (beat: WorkflowBeat, resolve: MessageResolver) =>
-  beat.ahead === undefined || beat.ahead === 0
+const queuedText = (beat: WorkflowBeat, resolve: MessageResolver) => {
+  if (beat.ahead === undefined) return resolve(msg("queued"));
+  return beat.ahead === 0
     ? resolve(msg("queued, next in line", { $context: "a workflow step waits for a free place" }))
     : resolve(
         msg("{count, plural, one {queued, {count} ahead} other {queued, {count} ahead}}", {
           count: beat.ahead,
         }),
       );
+};
 
 // The loading view and the timeline each draw a question's card, so a reason typed while the
 // steps load is kept here rather than in the card that is about to be replaced.

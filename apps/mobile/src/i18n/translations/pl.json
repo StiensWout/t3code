@@ -5692,6 +5692,7 @@
   "e0856d6a402ad821": "Polityka organizacji {organization} nie pozwala na polecenia układu worktree projektów.",
   "7150557773b3818b": "W kolejce",
   "efbeb3993ee2c3f5": "W kolejce dla {pool}",
+  "49be26a27dcb30e5": "w kolejce",
   "0398ca6c1d24b92d": "w kolejce, jako następne",
   "0af6d5ffd5166214": "{count, plural, one {w kolejce, {count} przed nim} other {w kolejce, {count} przed nim}}",
   "e114d37b32ab0dc7": [

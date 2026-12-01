@@ -334,7 +334,8 @@ export function WorkflowTimeline(props: {
       case "wait":
         return gt("waiting");
       case "queue":
-        return beat.ahead === undefined || beat.ahead === 0
+        if (beat.ahead === undefined) return gt("queued");
+        return beat.ahead === 0
           ? gt("queued, next in line", { $context: "a workflow step waits for a free place" })
           : gt("{count, plural, one {queued, {count} ahead} other {queued, {count} ahead}}", {
               count: beat.ahead,
