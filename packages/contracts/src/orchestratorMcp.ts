@@ -621,8 +621,6 @@ export const OrchestratorMcpThreadInterruptInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   runId: Schema.optional(RunId),
-  /** Follow restart continuations of the specified run. */
-  followRestart: Schema.optional(Schema.Boolean),
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
   /**
    * Stop the thread as its Stop button does instead: interrupt its running

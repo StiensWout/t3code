@@ -38,6 +38,9 @@ const LIMITS = { runtimeMode: "full-access", interactionMode: "default" } as con
 // T3 Connect's edge drops a request that is idle for about 100 s, so a wait goes out in pieces.
 const WAIT_PIECE = Duration.seconds(50);
 
+const mayHaveRestartContinuation = (status: string) =>
+  status === "cancelled" || status === "failed";
+
 /** The link is gone or the thread is: asking again cannot help. */
 const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "capability_denied" ||
@@ -343,15 +346,52 @@ export const make = Effect.gen(function* () {
     options?: Parameters<Service["interrupt"]>[1],
   ) => {
     const tool = "t3_thread_interrupt";
-    const request = callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
-      threadId,
-      ...(runId === undefined ? {} : { runId, followRestart: true }),
-      reason: "Its workflow run was cancelled",
+    const stop = (target: string | undefined) =>
+      callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
+        threadId,
+        ...(target === undefined ? {} : { runId: target }),
+        reason: "Its workflow run was cancelled",
+      });
+    const recoveryPending = new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `Restart recovery has not settled for thread ${threadId}.`,
+    });
+    const request = Effect.gen(function* () {
+      let stopped = yield* stop(runId);
+      // Older peers interrupt only the exact run, but their wait already follows recovery.
+      if (
+        runId !== undefined &&
+        stopped.runId === runId &&
+        mayHaveRestartContinuation(stopped.status)
+      ) {
+        const waited = yield* callPeer(
+          environment,
+          "t3_thread_wait",
+          OrchestratorMcpThreadWaitResult,
+          {
+            threadId,
+            runId,
+            timeoutMs: 1,
+          },
+        );
+        if (!waited.timedOut) return "ended" as const;
+        if (
+          waited.runId === null ||
+          waited.runId === runId ||
+          mayHaveRestartContinuation(waited.status)
+        ) {
+          return yield* recoveryPending;
+        }
+        stopped = yield* stop(waited.runId).pipe(
+          Effect.mapError((error) => (error.code === "run_not_found" ? recoveryPending : error)),
+        );
+        if (stopped.runId === waited.runId && mayHaveRestartContinuation(stopped.status)) {
+          return yield* recoveryPending;
+        }
+      }
+      return stopped.status === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
     });
     return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
-      Effect.map((stopped): "stopped" | "ended" =>
-        stopped.status === "interrupt_requested" ? "stopped" : "ended",
-      ),
       Effect.catch((error) =>
         error.code === "thread_not_found" || error.code === "run_not_found"
           ? Effect.succeed("ended" as const)
