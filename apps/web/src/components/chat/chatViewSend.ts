@@ -339,8 +339,9 @@ export function restoreComposerDraft(
     current?.prompt.trim() ? `${current.prompt}\n\n${snapshot.draftText}` : snapshot.draftText,
   );
   store.setReplyTo(draftTarget, current?.replyTo ?? snapshot.replyTo);
-  store.addImages(draftTarget, images);
-  store.addFiles(draftTarget, snapshot.files);
+  // The restored text names these attachments by id, so equal ones attached since must not replace them.
+  store.addImages(draftTarget, images, { allowDuplicates: true });
+  store.addFiles(draftTarget, snapshot.files, { allowDuplicates: true });
   store.setTerminalContexts(
     draftTarget,
     withRestored(current?.terminalContexts, snapshot.terminalContexts, (context) => context.id),
