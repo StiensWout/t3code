@@ -436,24 +436,21 @@ export function WorkflowRunFeed({
     : undefined;
   // The question and its step arrive separately. The step can still say running after an answer.
   const askedAt = question === undefined ? askBeat?.startMs : Date.parse(question.askedAt);
-  const stepsBefore =
-    askedAt === undefined || steps === undefined
-      ? new Set<string>()
-      : (() => {
-          // History is in start order, including steps that started in the same millisecond.
-          const askIndex = steps.findIndex((step) => step.name === questionName);
-          return new Set(
-            steps
-              .filter(
-                (step, index) =>
-                  step.status !== "running" &&
-                  step.endedAt !== null &&
-                  Date.parse(step.endedAt) <= askedAt &&
-                  (index < askIndex || Date.parse(step.startedAt) < askedAt),
-              )
-              .map((step) => step.name),
-          );
-        })();
+  // History is in start order, including steps that started in the same millisecond.
+  const askIndex = steps?.findIndex((step) => step.name === questionName) ?? -1;
+  const stepsBefore = new Set(
+    askedAt === undefined
+      ? []
+      : (steps ?? [])
+          .filter(
+            (step, index) =>
+              step.status !== "running" &&
+              step.endedAt !== null &&
+              Date.parse(step.endedAt) <= askedAt &&
+              (index < askIndex || Date.parse(step.startedAt) < askedAt),
+          )
+          .map((step) => step.name),
+  );
   const beatsBefore = beats.filter((beat) => stepsBefore.has(beat.name));
   // The latest agent's reply is what a person weighs before answering; failing that, the last
   // step that left something behind. A sleep or a wait has nothing to say.
