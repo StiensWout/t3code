@@ -258,16 +258,13 @@ export const make = Effect.gen(function* () {
     environment,
     requestId,
   }: PendingAgentLaunch) {
-    const tool = "t3_thread_launch";
-    const launched = yield* callPeer(
-      environment,
-      tool,
-      ProjectToolkit.tools.t3_thread_launch.successSchema,
-      { lookup: true, clientRequestId: requestId },
-    ).pipe(
+    const tool = "t3_thread_launch_lookup";
+    const launched = yield* callPeer(environment, tool, ProjectToolkit.tools[tool].successSchema, {
+      clientRequestId: requestId,
+    }).pipe(
       Effect.catch((error) =>
         error.code === "thread_not_found"
-          ? Effect.succeed(undefined)
+          ? Effect.undefined
           : Effect.fail(
               new WorkflowAgentError({
                 reason: refused(environment, tool, error),

@@ -761,7 +761,7 @@ it.effect("looking up an unaccepted launch does not create a thread", () =>
       ),
     );
     const result = yield* toolkit
-      .handle("t3_thread_launch", { lookup: true, clientRequestId: "unaccepted" })
+      .handle("t3_thread_launch_lookup", { clientRequestId: "unaccepted" })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
     expect(result.at(-1)?.result).toMatchObject({ code: "thread_not_found" });

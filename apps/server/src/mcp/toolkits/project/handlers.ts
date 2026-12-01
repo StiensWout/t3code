@@ -248,16 +248,25 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
 );
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+  t3_thread_launch_lookup: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (scope.client?.linked !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only a linked environment can look up its launch request.",
+        });
+      }
+      const id = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+      const { projection } = yield* readThread(ThreadId.make(id), ["runs"]);
+      return launchReply(scope, projection, MessageId.make(id));
+    }),
+  ),
   t3_thread_launch: McpToolAccess.startsThreads(
-    (input) => ("lookup" in input ? {} : input),
+    (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        if ("lookup" in input) {
-          const id = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
-          const { projection } = yield* readThread(ThreadId.make(id), ["runs"]);
-          return launchReply(scope, projection, MessageId.make(id));
-        }
         const context = yield* readCaller();
         const { caller } = context;
         // A retry with the same key replays the first launch: the ids derive
