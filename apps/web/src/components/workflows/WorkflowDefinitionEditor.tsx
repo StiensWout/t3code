@@ -133,7 +133,7 @@ function Surface({
   const [shown, setShown] = useState(() => fileOf(path, draft ?? source, revision));
   const [edited, setEdited] = useState<string | null>(draft ?? null);
   const [problems, setProblems] = useState<ReadonlyArray<WorkflowDefinitionProblem>>([]);
-  const [problemSource, setProblemSource] = useState<string | null>(null);
+  const [showSaveMarkers, setShowSaveMarkers] = useState(false);
   // The last save wrote the file, so its problems are why it does not run, not why it was refused.
   const [written, setWritten] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -166,24 +166,24 @@ function Surface({
     setShown(fileOf(path, source, revision));
     setEdited(null);
     setStaleAt(null);
+    setShowSaveMarkers(false);
+    if (written) setProblems([]);
   };
   const adopt = () => {
     followDisk();
     setProblems([]);
   };
   // A disk update matching the submitted text may have been treated as the save's echo.
+  const reconsiderDisk =
+    unsuccessfulSave !== null && (stale || source !== unsuccessfulSave.diskAtStart);
   if (unsuccessfulSave !== null) setUnsuccessfulSave(null);
-  if (unsuccessfulSave !== null && !dirty && (stale || source !== unsuccessfulSave.diskAtStart)) {
-    setSeen(source);
-    followDisk();
-    if (written) setProblems([]);
-  } else if (source !== seen) {
+  if (source !== seen || reconsiderDisk) {
     setSeen(source);
     // With nothing of the person's own in the editor, it follows the file.
     const change = diskChange({ source, baseline, dirty, saving: savingText });
     if (change === "stale") setStaleAt({ source });
     else if (change === "settle") setStaleAt(null);
-    else if (change === "follow") adopt();
+    else if (change === "follow" || (reconsiderDisk && !dirty)) followDisk();
   }
   // Why a saved file did not run is old news once the server loads it cleanly.
   if (revision !== seenRevision) {
@@ -207,7 +207,7 @@ function Surface({
       return;
     }
     setProblems(result.value.problems);
-    setProblemSource(edited);
+    setShowSaveMarkers(true);
     setWritten(result.value.changed);
     if (!result.value.changed) {
       setUnsuccessfulSave({ diskAtStart: source });
@@ -247,7 +247,6 @@ function Surface({
     enableBeforeUnload: () => dirty && !released.current,
   });
 
-  const showSaveMarkers = written || (edited !== null && edited === problemSource);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the editor draws markers itself and takes them only through its own method
   useEffect(() => {
     editorRef.current?.setMarkers(showSaveMarkers ? markersOf(problems) : []);
@@ -345,7 +344,7 @@ function Surface({
             onEditChange={({ file }) => {
               // Undoing every edit over a change on disk leaves nothing of the person's own, so
               // the editor takes up the file as it is now. The editor keeps line breaks as `\n`.
-              if (stale && !saving && matchesBaseline(file.contents)) adopt();
+              if (stale && !saving && matchesBaseline(file.contents)) followDisk();
               else setEdited(file.contents);
             }}
             options={{

@@ -133,7 +133,7 @@ export function workflowSaveScenario(
       if (timing === "after refusal") {
         await write("Notes updated on disk");
       } else {
-        await diskWarning.waitFor();
+        await expect(diskWarning).toBeVisible();
         await undo();
       }
       await expect
@@ -142,7 +142,7 @@ export function workflowSaveScenario(
           timing === "matching the pending draft" ? ")export default" : "Notes updated on disk",
         );
       await diskWarning.waitFor({ state: "hidden" });
-      await refusal.waitFor();
+      await expect(refusal).toBeVisible();
       if (timing === "matching the pending draft") await diskProblem.waitFor();
     } finally {
       await runPromise(FileSystem.FileSystem.use((fs) => fs.remove(FILE, { force: true })));
