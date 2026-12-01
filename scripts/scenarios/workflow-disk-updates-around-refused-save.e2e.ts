@@ -55,6 +55,8 @@ for (const timing of ["matching the pending draft", "after refusal"] as const) {
             document.addEventListener("release-workflow-save", () => send.call(this, data), {
               once: true,
             });
+            const { payload } = JSON.parse(data) as { payload: { source: string } };
+            document.documentElement.dataset.workflowSaveSource = payload.source;
             document.documentElement.dataset.workflowSave = "pending";
           };
         });
@@ -100,12 +102,13 @@ for (const timing of ["matching the pending draft", "after refusal"] as const) {
           { exact: true },
         );
         if (timing === "matching the pending draft") {
-          await runPromise(
-            FileSystem.FileSystem.use((fs) =>
-              fs.writeFileString(FILE, `)${definition("Original notes")}`),
-            ),
+          const submitted = await browser.evaluate(
+            () => document.documentElement.dataset.workflowSaveSource ?? "",
           );
+          expect(submitted).toContain(")export default");
+          await runPromise(FileSystem.FileSystem.use((fs) => fs.writeFileString(FILE, submitted)));
           await diskProblem.waitFor();
+          await diskWarning.waitFor({ state: "hidden" });
         }
         await browser.evaluate(() => {
           for (const host of document.querySelectorAll("*")) {
