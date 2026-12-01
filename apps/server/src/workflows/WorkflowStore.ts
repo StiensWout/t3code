@@ -9,6 +9,7 @@ import {
   WorkflowStep,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -505,6 +506,12 @@ export interface PlaceRow {
   readonly state: "queued" | "returning";
 }
 
+interface PoolPlace extends Omit<PlaceRow, "state"> {
+  readonly state: PlaceRow["state"] | "held";
+  readonly size: number | bigint;
+  readonly paused: number | bigint;
+}
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const changes = yield* PubSub.unbounded<string>();
@@ -609,22 +616,20 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const poolPlaces = sql<PoolPlace>`
+    SELECT p.seq, p.pool, p.size, p.run_id, p.name, p.state, r.status = 'paused' AS paused
+    FROM workflow_pool_places p JOIN workflow_runs r ON r.run_id = p.run_id
+    WHERE p.state != 'away' ORDER BY p.seq
+  `;
+
   // A request goes in while the pool holds fewer than its limit and than the smallest limit of
   // those inside; queued ones in the order they asked, the first to wait holding back the rest.
   // A resumed run goes ahead of them and takes back all its places, in every pool, or none: a run
-  // that is not going holds nothing. A paused run is passed over. Run inside a transaction.
-  const give = Effect.gen(function* () {
-    const places = yield* sql<
-      Omit<PlaceRow, "state"> & {
-        readonly state: PlaceRow["state"] | "held";
-        readonly size: number | bigint;
-        readonly paused: number | bigint;
-      }
-    >`
-      SELECT p.seq, p.pool, p.size, p.run_id, p.name, p.state, r.status = 'paused' AS paused
-      FROM workflow_pool_places p JOIN workflow_runs r ON r.run_id = p.run_id
-      WHERE p.state != 'away' ORDER BY p.seq
-    `;
+  // that is not going holds nothing. A paused run is passed over.
+  const planPlaces = (
+    places: ReadonlyArray<PoolPlace>,
+    positions?: Map<PoolPlace["seq"], number>,
+  ) => {
     /** Per pool, how many places are held and the smallest limit among them. */
     const inside = new Map<string, { n: number; limit: number }>();
     const room = (pool: string, n: number, limit: number) => {
@@ -636,14 +641,14 @@ export const make = Effect.gen(function* () {
       inside.set(pool, { n: (now?.n ?? 0) + n, limit: Math.min(now?.limit ?? Infinity, limit) });
     };
     /** The places each resumed run waits to take back, runs in the order they first asked. */
-    const returning = new Map<string, Array<(typeof places)[number]>>();
+    const returning = new Map<string, PoolPlace[]>();
     for (const place of places) {
       if (place.state === "held") enter(place.pool, 1, Number(place.size));
-      if (place.state !== "returning" || Number(place.paused) === 1) continue;
+      if (place.state !== "returning") continue;
       returning.set(place.run_id, [...(returning.get(place.run_id) ?? []), place]);
     }
     const given: Array<PlaceRow> = [];
-    const take = (place: (typeof places)[number], state: PlaceRow["state"]) =>
+    const take = (place: PoolPlace, state: PlaceRow["state"]) =>
       given.push({
         seq: place.seq,
         pool: place.pool,
@@ -653,7 +658,13 @@ export const make = Effect.gen(function* () {
       });
     /** Pools without room for a resumed run or a queued request, which let nobody behind in. */
     const closed = new Set<string>();
+    const ahead = new Map<string, number>();
     for (const [runId, back] of returning) {
+      for (const place of back) positions?.set(place.seq, ahead.get(place.pool) ?? 0);
+      if (Number(back[0]?.paused) === 1) {
+        returning.delete(runId);
+        continue;
+      }
       const wants = new Map<string, { n: number; limit: number }>();
       for (const place of back) {
         const want = wants.get(place.pool);
@@ -662,17 +673,29 @@ export const make = Effect.gen(function* () {
           limit: Math.min(want?.limit ?? Infinity, Number(place.size)),
         });
       }
-      const short = [...wants].filter(([pool, want]) => !room(pool, want.n, want.limit));
-      if (short.length === 0 && [...wants.keys()].every((pool) => !closed.has(pool))) {
+      const blocked = [...wants].filter(
+        ([pool, want]) => closed.has(pool) || !room(pool, want.n, want.limit),
+      );
+      if (positions !== undefined) {
+        // A run waiting to return only holds up queues in the pools it cannot enter.
+        for (const [pool, want] of blocked.length === 0 ? wants : blocked) {
+          ahead.set(pool, (ahead.get(pool) ?? 0) + want.n);
+        }
+      }
+      if (blocked.length === 0) {
         for (const [pool, want] of wants) enter(pool, want.n, want.limit);
         for (const place of back) take(place, "returning");
         returning.delete(runId);
         continue;
       }
-      for (const [pool] of short) closed.add(pool);
+      for (const [pool] of blocked) closed.add(pool);
     }
     for (const place of places) {
-      if (place.state !== "queued" || Number(place.paused) === 1) continue;
+      if (place.state !== "queued") continue;
+      const prior = ahead.get(place.pool) ?? 0;
+      positions?.set(place.seq, prior);
+      if (Number(place.paused) === 1) continue;
+      if (positions !== undefined) ahead.set(place.pool, prior + 1);
       // Its run waits to come back, and would hold this place without going on.
       if (returning.has(place.run_id) || closed.has(place.pool)) continue;
       if (!room(place.pool, 1, Number(place.size))) {
@@ -682,6 +705,11 @@ export const make = Effect.gen(function* () {
       enter(place.pool, 1, Number(place.size));
       take(place, "queued");
     }
+    return given;
+  };
+
+  const give = Effect.gen(function* () {
+    const given = planPlaces(yield* poolPlaces);
     for (const place of given) {
       yield* sql`UPDATE workflow_pool_places SET state = 'held' WHERE seq = ${place.seq}`;
     }
@@ -1630,34 +1658,39 @@ export const make = Effect.gen(function* () {
       return rows.length > 0;
     }),
     steps: Effect.fn("WorkflowStore.steps")(function* (runId) {
-      // A resumed run waiting to take back a held place is queued at that step again, but the
-      // places it takes back together do not queue behind each other. Resumed runs go back in the
-      // order of their first returning place in any pool, as `give` lets them in.
-      return yield* sql<StepRow>`
-        SELECT s.name, s.kind,
-               CASE WHEN back.seq IS NULL THEN s.status ELSE 'running' END AS status,
-               s.attempts, s.detail, s.thread_id, s.environment_id, s.result_json, s.said,
-               s.started_at, CASE WHEN back.seq IS NULL THEN s.ended_at END AS ended_at,
-               CASE WHEN s.kind = 'queue' AND (s.status = 'running' OR back.seq IS NOT NULL) THEN (
-                 SELECT COUNT(*) FROM workflow_pool_places me
-                 JOIN workflow_pool_places other
-                   ON other.pool = me.pool
-                   AND ((other.state = 'returning' AND (me.state = 'queued'
-                     OR (me.state = 'returning' AND other.run_id != me.run_id
-                       AND (SELECT MIN(seq) FROM workflow_pool_places
-                            WHERE run_id = other.run_id AND state = 'returning')
-                         < (SELECT MIN(seq) FROM workflow_pool_places
-                            WHERE run_id = me.run_id AND state = 'returning'))))
-                     OR (other.state = 'queued' AND me.state = 'queued' AND other.seq < me.seq))
-                 JOIN workflow_runs r ON r.run_id = other.run_id AND r.status != 'paused'
-                 WHERE me.run_id = s.run_id AND me.name = s.name
-               ) END AS ahead
-        FROM workflow_steps s
-        LEFT JOIN workflow_pool_places back
-          ON s.kind = 'queue' AND back.run_id = s.run_id AND back.name = s.name
-          AND back.state = 'returning'
-        WHERE s.run_id = ${runId} ORDER BY s.started_at, s.rowid
-      `.pipe(Effect.orDie);
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<
+              Omit<StepRow, "ahead"> & { readonly place_seq: PoolPlace["seq"] | null }
+            >`
+              SELECT s.name, s.kind,
+                     CASE WHEN p.state = 'returning' THEN 'running' ELSE s.status END AS status,
+                     s.attempts, s.detail, s.thread_id, s.environment_id, s.result_json, s.said,
+                     s.started_at, CASE WHEN p.state IS NOT 'returning' THEN s.ended_at END AS ended_at,
+                     p.seq AS place_seq
+              FROM workflow_steps s
+              LEFT JOIN workflow_pool_places p
+                ON s.kind = 'queue' AND p.run_id = s.run_id AND p.name = s.name
+                AND (p.state = 'returning' OR (p.state = 'queued' AND s.status = 'running'))
+              WHERE s.run_id = ${runId} ORDER BY s.started_at, s.rowid
+            `;
+            const positions = new Map<PoolPlace["seq"], number>();
+            if (rows.some((row) => row.place_seq !== null)) {
+              planPlaces(yield* poolPlaces, positions);
+            }
+            return rows.map(({ place_seq, ...step }): StepRow => ({
+              ...step,
+              ahead:
+                step.kind === "queue" && step.status === "running"
+                  ? place_seq === null
+                    ? 0
+                    : (positions.get(place_seq) ?? 0)
+                  : null,
+            }));
+          }),
+        )
+        .pipe(NodeSqliteClient.readOnly, Effect.orDie);
     }),
     referenceNoted: Effect.fn("WorkflowStore.referenceNoted")(function* (runId, step, reference) {
       const at = yield* now;
