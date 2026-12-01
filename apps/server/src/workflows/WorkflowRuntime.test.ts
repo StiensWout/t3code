@@ -17,6 +17,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { expect } from "vite-plus/test";
 
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
@@ -507,6 +508,63 @@ it.effect("loads a workflow edited on disk after the folder watch recovers", () 
       );
       const loaded = (yield* definitions.read).files.find((file) => file.name === "greet.ts");
       assert.deepStrictEqual(loaded?.workflows, ["greet@1"]);
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("drops registered workflows when their folder goes away before the first watch", () =>
+  Effect.gen(function* () {
+    const watching = yield* Deferred.make<void>();
+    const moveFolder = yield* Deferred.make<void>();
+    let moved = false;
+    const { runtime } = yield* setup((real, folder) => {
+      const missing = (method: string) =>
+        Effect.fail(
+          PlatformError.systemError({
+            _tag: "NotFound",
+            module: "FileSystem",
+            method,
+            pathOrDescriptor: folder.path,
+          }),
+        );
+      return {
+        ...real,
+        exists: (entry) =>
+          entry === folder.path && moved ? Effect.succeed(false) : real.exists(entry),
+        stat: (entry) => (entry === folder.path && moved ? missing("stat") : real.stat(entry)),
+        readLink: (entry) =>
+          entry !== folder.path
+            ? real.readLink(entry)
+            : Effect.gen(function* () {
+                // The initial scan has loaded the workflow and the child watch has yet to open.
+                if (!moved) {
+                  yield* Deferred.await(moveFolder);
+                  yield* real.rename(entry, `${entry}.moved`);
+                  moved = true;
+                }
+                return yield* missing("readLink");
+              }),
+        watch: () =>
+          Stream.unwrap(
+            Effect.as(Deferred.succeed(watching, undefined), Stream.fromEffect(missing("watch"))),
+          ),
+      };
+    });
+    yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const catalogs = Workflows.wholeLists(workflows.watch);
+      const before = yield* Stream.runHead(catalogs);
+      assert.isTrue(Option.getOrThrow(before).workflows.some(({ name }) => name === "hold"));
+      yield* Deferred.succeed(moveFolder, undefined);
+      yield* Deferred.await(watching);
+      const removed = yield* catalogs.pipe(
+        Stream.filter((catalog) => !catalog.workflows.some(({ name }) => name === "hold")),
+        Stream.runHead,
+        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+        // The deadline lets a missing catalog update fail the assertion.
+        Effect.raceFirst(TestClock.withLive(Effect.delay(Effect.succeedNone, "10 seconds"))),
+      );
+      expect(Option.isNone(removed)).toBe(false);
     }).pipe(Effect.provide(runtime), Effect.scoped);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
