@@ -430,11 +430,8 @@ export function WorkflowRunFeed({
   const questionName = focus?.startsWith("question:")
     ? focus.slice("question:".length)
     : askBeat?.name;
-  const question =
-    questionName !== undefined
-      ? node.questions.find((question) => question.name === questionName)
-      : undefined;
-  const asking = question !== undefined;
+  const asking = questionName !== undefined;
+  const question = node.questions.find((question) => question.name === questionName);
   const stepsBefore = new Set(
     question === undefined
       ? []
@@ -474,9 +471,7 @@ export function WorkflowRunFeed({
       : quickBefore?.kind === "quick"
         ? `quick:${quickBefore.steps[0]?.name}`
         : null
-    : askBeat === undefined
-      ? focus
-      : null;
+    : focus;
   const shownBeat = beats.find((beat) => `step:${beat.name}` === shown);
   const shownQuick = (feed ?? []).find(
     (row) => row.kind === "quick" && `quick:${row.steps[0]?.name}` === shown,
@@ -649,7 +644,7 @@ export function WorkflowRunFeed({
                   </div>
                 ) : shownQuickSteps !== undefined ? (
                   <WorkflowQuickStepsCard steps={shownQuickSteps} />
-                ) : asking || askBeat !== undefined ? null : focus === "pause" ? (
+                ) : asking ? null : focus === "pause" ? (
                   pause(null, run.pauses, run.detail)
                 ) : focus === "end" ? (
                   <FeedCard tone={run.status === "completed" ? "done" : "plain"}>
