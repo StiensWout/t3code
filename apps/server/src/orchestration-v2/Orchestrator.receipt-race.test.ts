@@ -2,6 +2,7 @@ import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -168,7 +169,7 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("a launch cancellation wins against a delayed thread create", () =>
+it.effect("cancellation fences delayed launches and sends without changing accepted requests", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const commandId = CommandId.make("mcp:launch:delayed");
@@ -187,8 +188,57 @@ it.effect("a launch cancellation wins against a delayed thread create", () =>
       createdBy: "agent",
       creationSource: "mcp",
     });
-    assert.isTrue(yield* orchestrator.fenceThreadLaunch(commandId));
+    assert.isTrue(
+      yield* orchestrator.fenceThreadIntake({ threadId, commandId, commandType: "thread.create" }),
+    );
     assert.equal((yield* Effect.flip(launch))._tag, "OrchestratorCommandPreviouslyRejectedError");
     assert.isNull(yield* orchestrator.getThreadShell(threadId));
+
+    const acceptedId = CommandId.make("mcp:launch:accepted");
+    const acceptedThread = ThreadId.make(acceptedId);
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: acceptedId,
+      threadId: acceptedThread,
+      projectId: ProjectId.make("project:receipt-race"),
+      title: "Accepted launch",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    assert.isFalse(
+      yield* orchestrator.fenceThreadIntake({
+        threadId: acceptedThread,
+        commandId: acceptedId,
+        commandType: "thread.create",
+      }),
+    );
+    const message = {
+      type: "message.dispatch",
+      commandId: CommandId.make("mcp:send:delayed"),
+      threadId: acceptedThread,
+      messageId: MessageId.make("mcp:send:message"),
+      text: "Continue the work",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "mcp",
+    } as const;
+    assert.isTrue(
+      yield* orchestrator.fenceThreadIntake({
+        threadId: acceptedThread,
+        commandId: message.commandId,
+        commandType: message.type,
+      }),
+    );
+    assert.equal(
+      (yield* Effect.flip(orchestrator.dispatch(message)))._tag,
+      "OrchestratorCommandPreviouslyRejectedError",
+    );
+    assert.isEmpty((yield* orchestrator.getThreadProjection(acceptedThread)).runs);
   }).pipe(Effect.provide(layerTest)),
 );

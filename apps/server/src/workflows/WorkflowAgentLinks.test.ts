@@ -514,3 +514,44 @@ it.effect("keeps a launch pending on an older peer and follows restarts after up
     assert.include(there.calls.at(-1)?.arguments, { runId: "turn-1", followRestart: true });
   }),
 );
+
+it.effect("a continued step saves its send request for turn-specific cancellation", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_thread_send: [{ threadId: "thread-1", runId: "turn-2" }],
+      t3_thread_launch_lookup: [{ threadId: "thread-1", runId: "turn-2" }],
+    });
+    const links = yield* WorkflowAgentLinks.make.pipe(Effect.provide(there.layer));
+    const turn = yield* links.start(
+      {
+        ...input,
+        thread: "thread-1",
+        rememberLaunch: (pending) =>
+          Effect.gen(function* () {
+            assert.lengthOf(there.calls, 0);
+            assert.deepEqual(pending, {
+              threadId: "thread-1",
+              environment: "env-b",
+              requestId: "continued-send",
+            });
+          }),
+      },
+      "env-b",
+      "continued-send",
+      EnvironmentId.make("here"),
+    );
+
+    assert.deepEqual(
+      yield* links.recoverLaunch({
+        threadId: "thread-1",
+        environment: "env-b",
+        requestId: "continued-send",
+      }),
+      turn,
+    );
+    assert.deepEqual(there.calls[1]?.arguments, {
+      clientRequestId: "continued-send",
+      threadId: "thread-1",
+    });
+  }),
+);

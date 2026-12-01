@@ -2462,3 +2462,61 @@ it.effect(
       );
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("interrupting an original turn follows its restart and leaves later work alone", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:interrupt-restarted-launch");
+    yield* createWatchingThread(threadId, 17);
+    yield* send(threadId, "original", "start_immediately");
+    const original = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const now = yield* DateTime.now;
+    const end = (run: typeof original) =>
+      projections.apply({
+        id: EventId.make(`event:interrupt-restarted-launch:end:${run.id}`),
+        type: "run.updated",
+        threadId,
+        runId: run.id,
+        occurredAt: now,
+        payload: { ...run, status: "cancelled", completedAt: now },
+      });
+    yield* end(original);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("interrupt-restarted-launch:continue"),
+      threadId,
+      messageId: MessageId.make("interrupt-restarted-launch:message"),
+      text: "Continue the original work",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "agent",
+      creationSource: "server",
+      restartContinuationOfRunId: original.id,
+    });
+    const continuation = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    assert.notEqual(continuation.id, original.id);
+    const stop = (key: string) =>
+      threads.interruptThread({
+        projectId: ProjectId.make("project:thread-stop"),
+        threadId,
+        runId: original.id,
+        commandId: CommandId.make(key),
+        followRestart: true,
+      });
+    const stopped = yield* stop("interrupt-first");
+    assert.equal(stopped.type, "interrupt_requested");
+    if (stopped.type === "interrupt_requested") assert.equal(stopped.run.id, continuation.id);
+
+    const afterStop = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    yield* end(afterStop);
+    yield* send(threadId, "unrelated", "start_immediately");
+    const unrelated = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    assert.notEqual(unrelated.id, continuation.id);
+    const ended = yield* stop("interrupt-again");
+    assert.equal(ended.type, "already_terminal");
+    if (ended.type === "already_terminal") assert.equal(ended.run.id, continuation.id);
+    assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs.at(-1), unrelated);
+  }).pipe(Effect.provide(layerTest)),
+);

@@ -139,7 +139,7 @@ const clientLaunchHarness = (input: {
       capabilities: new Set(["orchestration" as const]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
-      fenceThreadLaunch: (commandId) => Effect.succeed(!projections.has(ThreadId.make(commandId))),
+      fenceThreadIntake: ({ threadId }) => Effect.succeed(!projections.has(threadId)),
       getProjectThreadRecords: ({ threadId }) => Effect.succeed(projections.get(threadId)!),
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {

@@ -200,8 +200,11 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
 const ThreadLaunchLookupTool = Tool.make("t3_thread_launch_lookup", {
   ...shared,
   description:
-    "Find the original turn for a linked launch request ID, or refuse a launch that has yet to commit.",
-  parameters: Schema.Struct({ clientRequestId: OrchestratorMcpClientRequestId }),
+    "Find the original turn for a linked launch or send request ID, or refuse a request that has yet to commit.",
+  parameters: Schema.Struct({
+    clientRequestId: OrchestratorMcpClientRequestId,
+    threadId: Schema.optional(ThreadId),
+  }),
   success: ThreadLaunchTool.successSchema,
   dependencies: [...shared.dependencies, Digest.Digest],
 })

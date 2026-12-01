@@ -898,6 +898,14 @@ function stableOperationMessageId(input: {
   );
 }
 
+export function threadSendIdentity(scope: McpInvocationScope, requestKey: string) {
+  const identity = { scope, requestKey, operation: "thread-send" };
+  return {
+    commandId: stableCommandId(identity),
+    messageId: stableOperationMessageId(identity),
+  };
+}
+
 function threadTitle(input: {
   readonly parentTitle: string;
   readonly prompt: string | undefined;
@@ -3828,20 +3836,14 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread);
 
       const mode = input.mode ?? "auto";
-      const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
+      const { commandId, messageId } = threadSendIdentity(
         scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
+        yield* requestKey(input.clientRequestId),
+      );
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.

@@ -1336,16 +1336,23 @@ export const make = Effect.gen(function* () {
     `.pipe(Effect.orDie),
     rememberLaunch: Effect.fn("WorkflowStore.rememberLaunch")(function* (runId, name, launch) {
       yield* sql`
-        UPDATE workflow_steps SET pending_launch_json = ${launch === null ? null : jsonText({ ...launch })}
+        UPDATE workflow_steps SET pending_launch_json = ${launch === null ? null : jsonText({ ...launch, threadId: launch.threadId ?? null })}
         WHERE run_id = ${runId} AND name = ${name}
       `.pipe(Effect.orDie);
     }),
     pendingLaunches: Effect.fn("WorkflowStore.pendingLaunches")(function* (runId) {
-      return yield* sql<PendingAgentLaunch & { name: string }>`
+      const rows = yield* sql<{
+        name: string;
+        environment: string;
+        requestId: string;
+        threadId: string | null;
+      }>`
         SELECT name, json_extract(pending_launch_json, '$.environment') AS environment,
-          json_extract(pending_launch_json, '$.requestId') AS requestId
+          json_extract(pending_launch_json, '$.requestId') AS requestId,
+          json_extract(pending_launch_json, '$.threadId') AS threadId
         FROM workflow_steps WHERE run_id = ${runId} AND pending_launch_json IS NOT NULL
       `.pipe(Effect.orDie);
+      return rows.map(({ threadId, ...row }) => ({ ...row, threadId: threadId ?? undefined }));
     }),
     stepThread: Effect.fn("WorkflowStore.stepThread")(
       function* (runId, name, threadId, environment, turnId) {

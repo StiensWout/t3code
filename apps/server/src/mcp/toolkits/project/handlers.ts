@@ -258,16 +258,33 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "Only a linked environment can look up its launch request.",
           });
         }
-        const id = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
         const { threads } = yield* readCaller();
-        if (yield* threads.fenceThreadLaunch(id).pipe(Effect.mapError(unavailable))) {
+        const identity =
+          input.threadId === undefined
+            ? yield* Effect.map(
+                launchCommandId(scope.requestNamespace, input.clientRequestId),
+                (id) => ({
+                  commandId: id,
+                  messageId: MessageId.make(id),
+                }),
+              )
+            : OrchestrationMcp.threadSendIdentity(scope, input.clientRequestId);
+        const threadId = input.threadId ?? ThreadId.make(identity.commandId);
+        const fenced = yield* threads
+          .fenceThreadIntake({
+            threadId,
+            commandId: identity.commandId,
+            commandType: input.threadId === undefined ? "thread.create" : "message.dispatch",
+          })
+          .pipe(Effect.mapError(unavailable));
+        if (fenced) {
           return yield* new OrchestratorMcpFailure({
             code: "thread_not_found",
-            message: "The launch was cancelled before it was accepted.",
+            message: "The request was cancelled before it was accepted.",
           });
         }
-        const { projection } = yield* readThread(ThreadId.make(id), ["runs"]);
-        return launchReply(scope, projection, MessageId.make(id));
+        const { projection } = yield* readThread(threadId, ["runs"]);
+        return launchReply(scope, projection, identity.messageId);
       }),
     { linkedCallers: "allowed" },
   ),

@@ -204,6 +204,9 @@ export const make = Effect.gen(function* () {
       input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
     if (input.thread !== undefined) {
       if (input.launch !== undefined) return yield* launchOnContinue;
+      yield* (
+        input.rememberLaunch?.({ environment, requestId, threadId: input.thread }) ?? Effect.void
+      );
       const sent = yield* call(environment, "t3_thread_send", OrchestratorMcpThreadSendResult, {
         threadId: input.thread,
         message: input.prompt,
@@ -257,10 +260,12 @@ export const make = Effect.gen(function* () {
   const recoverLaunch = Effect.fn("WorkflowAgentLinks.recoverLaunch")(function* ({
     environment,
     requestId,
+    threadId,
   }: PendingAgentLaunch) {
     const tool = "t3_thread_launch_lookup";
     const launched = yield* callPeer(environment, tool, ProjectToolkit.tools[tool].successSchema, {
       clientRequestId: requestId,
+      ...(threadId === undefined ? {} : { threadId }),
     }).pipe(
       Effect.catch((error) =>
         error.code === "thread_not_found"
