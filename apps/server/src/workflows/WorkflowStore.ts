@@ -375,7 +375,7 @@ export class WorkflowStore extends Context.Service<
       environment: string | null,
       turnId: string,
     ) => Effect.Effect<void>;
-    /** The threads of agent steps still running in this run, with each step's own turn. */
+    /** Turns that may still be running, including when a step failed to read its result. */
     readonly runningThreads: (runId: string) => Effect.Effect<ReadonlyArray<RunningThread>>;
     readonly waitAt: (address: SignalAddress) => Effect.Effect<WaitRow | undefined>;
     /** Every open wait on `key`, in one workflow or in all of them. */
@@ -514,6 +514,10 @@ export const make = Effect.gen(function* () {
     effect.pipe(Effect.orDie, Effect.andThen(PubSub.publish(changes, runId)), Effect.asVoid);
   const waitColumns = sql`run_id, name, token, schema_json, request_json, watch_json, deadline, opened_at, woke_json`;
   const summaryColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, title, status, detail, result_json, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, started_at, updated_at, ended_at`;
+  // A step can fail before the agent's turn ends. For those rows only address the exact turn.
+  const failedAgentTurn = sql`status = 'failed' AND kind = 'agent'
+    AND thread_id IS NOT NULL AND turn_id IS NOT NULL`;
+  const needsCancellation = sql`(status = 'running' OR (${failedAgentTurn}))`;
 
   /**
    * A run's subject is also among what it touched: when a touch learns that thing's title or web
@@ -1128,7 +1132,8 @@ export const make = Effect.gen(function* () {
         SELECT run_id, engine_tag FROM workflow_runs r
         WHERE ended_at IS NOT NULL AND ended_at < ${before} AND engine_pruned_at IS NULL
           AND NOT EXISTS (
-            SELECT 1 FROM workflow_steps s WHERE s.run_id = r.run_id AND s.status = 'running'
+            SELECT 1 FROM workflow_steps
+            WHERE run_id = r.run_id AND (status = 'running' OR (r.status = 'cancelled' AND ${failedAgentTurn}))
           )
         ORDER BY ended_at LIMIT ${limit}
       `.pipe(Effect.orDie);
@@ -1254,8 +1259,11 @@ export const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               const rows = yield* sql`
-              UPDATE workflow_steps SET status = 'failed', detail = 'cancelled', ended_at = ${at}
-              WHERE run_id = ${runId} AND status = 'running' AND name != ${except}
+              UPDATE workflow_steps
+              SET detail = CASE WHEN status = 'running' THEN 'cancelled' ELSE detail END,
+                  ended_at = CASE WHEN status = 'running' THEN ${at} ELSE ended_at END,
+                  status = 'failed', turn_id = NULL
+              WHERE run_id = ${runId} AND ${needsCancellation} AND name != ${except}
                 AND (
                   (thread_id IS NULL AND (kind != 'agent' OR ${Number(closeAgentSteps)} = 1))
                   OR (${Number(closeAgentSteps)} = 1 AND EXISTS (
@@ -1273,7 +1281,7 @@ export const make = Effect.gen(function* () {
                 INSERT INTO workflow_marks (run_id, name, count)
                 SELECT ${runId}, ${CANCEL_STOP_PASS}, 1 WHERE EXISTS (
                   SELECT 1 FROM workflow_steps
-                  WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+                  WHERE run_id = ${runId} AND kind = 'agent' AND ${needsCancellation}
                 )
                 ON CONFLICT (run_id, name) DO NOTHING
               `;
@@ -1291,7 +1299,7 @@ export const make = Effect.gen(function* () {
           SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
         ) OR NOT EXISTS (
           SELECT 1 FROM workflow_steps
-          WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+          WHERE run_id = ${runId} AND kind = 'agent' AND ${needsCancellation}
         )
       `.pipe(Effect.orDie);
       return rows.length > 0;
@@ -1311,8 +1319,8 @@ export const make = Effect.gen(function* () {
       return yield* sql<RunRow>`
         SELECT r.* FROM workflow_runs r
         WHERE r.status = 'cancelled' AND EXISTS (
-          SELECT 1 FROM workflow_steps s
-          WHERE s.run_id = r.run_id AND s.status = 'running' AND s.name != ${except}
+          SELECT 1 FROM workflow_steps
+          WHERE run_id = r.run_id AND ${needsCancellation} AND name != ${except}
         )
       `.pipe(Effect.orDie);
     }),
@@ -1342,7 +1350,7 @@ export const make = Effect.gen(function* () {
         turn_id: string | null;
       }>`
         SELECT name, thread_id, environment_id, turn_id FROM workflow_steps
-        WHERE run_id = ${runId} AND status = 'running' AND thread_id IS NOT NULL
+        WHERE run_id = ${runId} AND ${needsCancellation} AND thread_id IS NOT NULL
       `.pipe(Effect.orDie);
       return rows.map((row) => ({
         name: row.name,
