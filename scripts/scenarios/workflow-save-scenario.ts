@@ -131,11 +131,13 @@ export function workflowSaveScenario(
       });
       await refusal.waitFor();
 
+      const errorMarker = browser.locator("[data-marker-error]").first();
       if (timing === "disk update after refusal") {
-        await expect(browser.locator("[data-marker-error]").first()).toBeHidden();
+        await expect(errorMarker).toBeHidden();
         await write("Notes updated on disk");
       } else if (timing === "undo after refusal") {
         await expect(diskWarning).toBeVisible();
+        await expect(errorMarker).toBeVisible();
         await undo();
       }
       await expect
@@ -143,6 +145,7 @@ export function workflowSaveScenario(
         .toContain(matchingDisk ? ")export default" : "Notes updated on disk");
       await diskWarning.waitFor({ state: "hidden" });
       await expect(refusal).toBeVisible();
+      await expect(errorMarker).toBeHidden();
       if (matchingDisk) await diskProblem.waitFor();
     } finally {
       await runPromise(FileSystem.FileSystem.use((fs) => fs.remove(FILE, { force: true })));

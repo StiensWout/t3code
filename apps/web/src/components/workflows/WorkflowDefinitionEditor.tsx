@@ -133,7 +133,7 @@ function Surface({
   const [shown, setShown] = useState(() => fileOf(path, draft ?? source, revision));
   const [edited, setEdited] = useState<string | null>(draft ?? null);
   const [problems, setProblems] = useState<ReadonlyArray<WorkflowDefinitionProblem>>([]);
-  const [showSaveMarkers, setShowSaveMarkers] = useState(false);
+  const [saveMarkerSource, setSaveMarkerSource] = useState<string | null>(null);
   // The last save wrote the file, so its problems are why it does not run, not why it was refused.
   const [written, setWritten] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -165,7 +165,7 @@ function Surface({
     setShown(fileOf(path, source, revision));
     setEdited(null);
     setStaleAt(null);
-    setShowSaveMarkers(false);
+    setSaveMarkerSource(null);
     if (written) setProblems([]);
   };
   const adopt = () => {
@@ -205,7 +205,7 @@ function Surface({
       return;
     }
     setProblems(result.value.problems);
-    setShowSaveMarkers(true);
+    setSaveMarkerSource(edited);
     setWritten(result.value.changed);
     if (!result.value.changed) {
       setUnwrittenFrom(source);
@@ -245,6 +245,7 @@ function Surface({
     enableBeforeUnload: () => dirty && !released.current,
   });
 
+  const showSaveMarkers = saveMarkerSource !== null && (written || edited === saveMarkerSource);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the editor draws markers itself and takes them only through its own method
   useEffect(() => {
     editorRef.current?.setMarkers(showSaveMarkers ? markersOf(problems) : []);
