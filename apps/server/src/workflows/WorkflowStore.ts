@@ -626,10 +626,7 @@ export const make = Effect.gen(function* () {
   // those inside; queued ones in the order they asked, the first to wait holding back the rest.
   // A resumed run goes ahead of them and takes back all its places, in every pool, or none: a run
   // that is not going holds nothing. A paused run is passed over.
-  const planPlaces = (
-    places: ReadonlyArray<PoolPlace>,
-    positions?: Map<PoolPlace["seq"], number>,
-  ) => {
+  const planPlaces = (places: ReadonlyArray<PoolPlace>) => {
     /** Per pool, how many places are held and the smallest limit among them. */
     const inside = new Map<string, { n: number; limit: number }>();
     const room = (pool: string, n: number, limit: number) => {
@@ -659,8 +656,9 @@ export const make = Effect.gen(function* () {
     /** Pools without room for a resumed run or a queued request, which let nobody behind in. */
     const closed = new Set<string>();
     const ahead = new Map<string, number>();
+    const positions = new Map<PoolPlace["seq"], number>();
     for (const [runId, back] of returning) {
-      for (const place of back) positions?.set(place.seq, ahead.get(place.pool) ?? 0);
+      for (const place of back) positions.set(place.seq, ahead.get(place.pool) ?? 0);
       if (Number(back[0]?.paused) === 1) {
         returning.delete(runId);
         continue;
@@ -676,11 +674,9 @@ export const make = Effect.gen(function* () {
       const blocked = [...wants].filter(
         ([pool, want]) => closed.has(pool) || !room(pool, want.n, want.limit),
       );
-      if (positions !== undefined) {
-        // A run waiting to return only holds up queues in the pools it cannot enter.
-        for (const [pool, want] of blocked.length === 0 ? wants : blocked) {
-          ahead.set(pool, (ahead.get(pool) ?? 0) + want.n);
-        }
+      // A run waiting to return only holds up queues in the pools it cannot enter.
+      for (const [pool, want] of blocked.length === 0 ? wants : blocked) {
+        ahead.set(pool, (ahead.get(pool) ?? 0) + want.n);
       }
       if (blocked.length === 0) {
         for (const [pool, want] of wants) enter(pool, want.n, want.limit);
@@ -693,9 +689,9 @@ export const make = Effect.gen(function* () {
     for (const place of places) {
       if (place.state !== "queued") continue;
       const prior = ahead.get(place.pool) ?? 0;
-      positions?.set(place.seq, prior);
+      positions.set(place.seq, prior);
       if (Number(place.paused) === 1) continue;
-      if (positions !== undefined) ahead.set(place.pool, prior + 1);
+      ahead.set(place.pool, prior + 1);
       // Its run waits to come back, and would hold this place without going on.
       if (returning.has(place.run_id) || closed.has(place.pool)) continue;
       if (!room(place.pool, 1, Number(place.size))) {
@@ -705,11 +701,12 @@ export const make = Effect.gen(function* () {
       enter(place.pool, 1, Number(place.size));
       take(place, "queued");
     }
-    return given;
+    return { given, positions };
   };
 
+  // Run inside a transaction.
   const give = Effect.gen(function* () {
-    const given = planPlaces(yield* poolPlaces);
+    const { given } = planPlaces(yield* poolPlaces);
     for (const place of given) {
       yield* sql`UPDATE workflow_pool_places SET state = 'held' WHERE seq = ${place.seq}`;
     }
@@ -1675,10 +1672,9 @@ export const make = Effect.gen(function* () {
                 AND (p.state = 'returning' OR (p.state = 'queued' AND s.status = 'running'))
               WHERE s.run_id = ${runId} ORDER BY s.started_at, s.rowid
             `;
-            const positions = new Map<PoolPlace["seq"], number>();
-            if (rows.some((row) => row.place_seq !== null)) {
-              planPlaces(yield* poolPlaces, positions);
-            }
+            const { positions } = rows.some((row) => row.place_seq !== null)
+              ? planPlaces(yield* poolPlaces)
+              : { positions: new Map<PoolPlace["seq"], number>() };
             return rows.map(({ place_seq, ...step }): StepRow => ({
               ...step,
               ahead:
