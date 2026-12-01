@@ -237,6 +237,7 @@ export function WorkflowRunFeed({
   // An ended run's last step can still read as running for a moment; it ran until the run ended.
   const nowMs = node.run.endedAt === null ? clockMs : Date.parse(node.run.endedAt);
   const panel = useRef<HTMLElement | null>(null);
+  const questionCards = useRef(new Map<string, HTMLDivElement>());
   const [picked, setPicked] = useState<string | null>(null);
   // Steps already there when the run opens are simply shown; only later ones arrive with motion.
   const [openedAtMs] = useState(() => Date.now());
@@ -407,13 +408,19 @@ export function WorkflowRunFeed({
               questions: node.questions.map((question) => question.name),
             });
   const pick = (key: string) => {
-    const asks =
-      key.startsWith("question:") ||
-      beats.some((beat) => `step:${beat.name}` === key && questionOf(beat) !== null);
-    setPicked(asks ? null : key);
-    // Below the flow on a narrow page, so picking a step brings what it shows into view; a
-    // question is answered where it is, so the page stays put.
-    if (!asks) panel.current?.scrollIntoView({ block: "nearest" });
+    const beat = beats.find((beat) => `step:${beat.name}` === key);
+    const question =
+      beat === undefined
+        ? loose.find((asked) => `question:${asked.name}` === key)
+        : questionOf(beat);
+    if (question != null) {
+      setPicked(null);
+      questionCards.current.get(question.name)?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    setPicked(key);
+    // On a narrow page the panel is below the timeline.
+    panel.current?.scrollIntoView({ block: "nearest" });
   };
   const endWord =
     run.status === "completed"
@@ -576,7 +583,14 @@ export function WorkflowRunFeed({
           <>
             {/* Above the steps, so a waiting question is read at full width without scrolling to it. */}
             {node.questions.map((question) => (
-              <div key={question.name} className="mt-4 max-w-3xl">
+              <div
+                key={question.name}
+                ref={(element) => {
+                  if (element === null) questionCards.current.delete(question.name);
+                  else questionCards.current.set(question.name, element);
+                }}
+                className="mt-4 max-w-3xl"
+              >
                 <WorkflowQuestionCard
                   environmentId={environmentId}
                   question={question}
