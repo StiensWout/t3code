@@ -39,7 +39,10 @@ describe("FileSearchResults", () => {
         <FileSearchResults
           pattern="needle"
           workspaceRoot={undefined}
-          results={[{ fileName: "a.ts", line: 1, preview: "const NEEDLE = 1;" }]}
+          results={[
+            { fileName: "a.ts", line: 1, preview: "const NEEDLE = 1;" },
+            { fileName: "a.ts", line: 2, preview: "const Needle = needle;" },
+          ]}
         />
         <FileSearchResults
           pattern="(?i)needle"
@@ -64,7 +67,7 @@ describe("FileSearchResults", () => {
       </div>,
       { router: false },
     );
-    expect(marks(screen.container)).toEqual(["NEEDLE"]);
+    expect(marks(screen.container)).toEqual(["NEEDLE", "Needle", "needle"]);
     expect(screen.container.textContent).toContain("const needle = 2;");
     expect(screen.container.textContent).toContain(`${"a".repeat(100)}!needle`);
   });
