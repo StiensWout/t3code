@@ -516,19 +516,51 @@ it.effect.each([
     timedOut: true,
     outcome: "retry",
   },
-] as const)("cancels work on an older peer with $name", ({ runId, status, timedOut, outcome }) =>
+  {
+    name: "active continuation of a completed turn",
+    sourceStatus: "completed",
+    runId: "turn-2",
+    status: "running",
+    timedOut: true,
+    outcome: "stopped",
+  },
+  {
+    name: "continuation completed before the interrupt",
+    runId: "turn-2",
+    status: "running",
+    timedOut: true,
+    outcome: "completed",
+  },
+  {
+    name: "failed continuation before its retry is queued",
+    runId: "turn-2",
+    status: "failed",
+    timedOut: false,
+    outcome: "pending",
+  },
+] as const)("cancels work on an older peer with $name", (row) =>
   Effect.gen(function* () {
+    const { runId, status, timedOut, outcome } = row;
+    const sourceStatus = "sourceStatus" in row ? row.sourceStatus : "cancelled";
     // Older peers interrupt the exact turn, but their wait already follows restarts.
     const there = peer({
       t3_thread_interrupt: [
-        { ...waited, status: "cancelled" },
+        { ...waited, status: sourceStatus },
         {
           ...waited,
           runId: "turn-2",
-          status: outcome === "retry" ? "cancelled" : "interrupt_requested",
+          status:
+            outcome === "retry"
+              ? "cancelled"
+              : outcome === "completed"
+                ? "completed"
+                : "interrupt_requested",
         },
       ],
-      t3_thread_wait: [{ ...waited, runId, status, timedOut }],
+      t3_thread_wait: [
+        { ...waited, runId, status, timedOut },
+        { ...waited, runId: "turn-2", status: "completed", timedOut: false },
+      ],
     });
     const stop = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
       links.interrupt("thread-1", "env-b", "turn-1", { once: true }),
@@ -536,13 +568,16 @@ it.effect.each([
     if (outcome === "pending" || outcome === "retry") {
       assert.isFalse((yield* Effect.flip(stop)).final ?? false);
     } else {
-      assert.strictEqual(yield* stop, outcome);
+      assert.strictEqual(yield* stop, outcome === "completed" ? "ended" : outcome);
     }
     const calls = there.calls.map(({ tool, arguments: args }) => [tool, args.runId]);
     assert.deepStrictEqual(calls, [
       ["t3_thread_interrupt", "turn-1"],
       ["t3_thread_wait", "turn-1"],
-      ...(outcome === "stopped" || outcome === "retry" ? [["t3_thread_interrupt", "turn-2"]] : []),
+      ...(outcome === "stopped" || outcome === "retry" || outcome === "completed"
+        ? [["t3_thread_interrupt", "turn-2"]]
+        : []),
+      ...(outcome === "completed" ? [["t3_thread_wait", "turn-1"]] : []),
     ]);
   }),
 );
