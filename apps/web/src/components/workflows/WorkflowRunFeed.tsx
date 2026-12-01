@@ -415,7 +415,12 @@ export function WorkflowRunFeed({
         : questionOf(beat);
     if (question != null) {
       setPicked(null);
-      questionCards.current.get(question.name)?.scrollIntoView({ block: "nearest" });
+      const card = questionCards.current.get(question.name);
+      const answer = card?.querySelector<HTMLButtonElement>("[data-workflow-answer]");
+      const scrollTarget = answer ?? card;
+      const focusTarget = answer?.disabled ? card : scrollTarget;
+      scrollTarget?.scrollIntoView({ block: "nearest" });
+      focusTarget?.focus({ preventScroll: true });
       return;
     }
     setPicked(key);
@@ -589,6 +594,7 @@ export function WorkflowRunFeed({
                   if (element === null) questionCards.current.delete(question.name);
                   else questionCards.current.set(question.name, element);
                 }}
+                tabIndex={-1}
                 className="mt-4 max-w-3xl"
               >
                 <WorkflowQuestionCard
@@ -1987,6 +1993,7 @@ function WorkflowQuestionCard({
             <Button
               size="sm"
               variant={index === 0 ? "default" : "outline"}
+              data-workflow-answer
               disabled={busy || !canAnswer}
               onClick={() => void choose(choice)}
             >
