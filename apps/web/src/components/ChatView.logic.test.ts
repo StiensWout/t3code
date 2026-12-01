@@ -1,8 +1,10 @@
-import { rewindToMessage } from "./chat/chatViewSend";
+import { restoreComposerDraft, rewindToMessage } from "./chat/chatViewSend";
 import * as session from "../state/session";
 import {
   environmentContextRecord,
   environmentContextReference,
+  fileContextReference,
+  imageContextReference,
   threadContextReference,
 } from "../lib/composerContextRecords";
 import {
@@ -1371,6 +1373,62 @@ describe("snapshotComposerSend", () => {
     expect(snapshot.messageText).toContain(`t3-context://v1/response/${replyTo.contextId}`);
     expect(snapshot.draftText).toBe("why there?");
     expect(snapshot.replyTo).toBe(replyTo);
+  });
+});
+
+describe("restoreComposerDraft", () => {
+  it("keeps the failed send's attachment chips usable when the same files were attached since", () => {
+    const draftTarget = { environmentId, threadId: ThreadId.make("restore-thread") };
+    useComposerDraftStore.setState({ draftsByThreadKey: {}, draftThreadsByThreadKey: {} });
+    const attachment = (id: string) => {
+      const file = new File(["Report contents"], "report.txt", { type: "text/plain" });
+      return {
+        type: "file" as const,
+        id,
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        file,
+      };
+    };
+    const image = (id: string) => {
+      const file = new File([new Uint8Array([1, 2, 3])], "red.png", { type: "image/png" });
+      return {
+        type: "image" as const,
+        id,
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        previewUrl: `data:image/png;base64,${id}`,
+        file,
+      };
+    };
+    const sentFile = attachment("sent-file");
+    const sentImage = image("sent-image");
+    const store = useComposerDraftStore.getState();
+    store.addFiles(draftTarget, [attachment("new-file")]);
+    store.addImages(draftTarget, [image("new-image")]);
+    const snapshot = snapshotComposerSend({
+      prompt: ensureInlineContextReferences("Summarize", [
+        fileContextReference(sentFile),
+        imageContextReference(sentImage),
+      ]),
+      images: [sentImage],
+      files: [sentFile],
+      terminalContexts: [],
+      sendableTerminalContexts: [],
+      previewAnnotations: [],
+      reviewComments: [],
+      threadContexts: [],
+      environmentContexts: [],
+      replyTo: null,
+    });
+
+    restoreComposerDraft(draftTarget, snapshot);
+
+    const draft = useComposerDraftStore.getState().getComposerDraft(draftTarget);
+    expect(draft?.files.map((file) => file.id)).toEqual(["new-file", "sent-file"]);
+    expect(draft?.images.map((entry) => entry.id)).toEqual(["new-image", "sent-image"]);
   });
 });
 
