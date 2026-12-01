@@ -70,5 +70,38 @@ describe("FileSearchResults", () => {
     expect(marks(screen.container)).toEqual(["NEEDLE", "Needle", "needle"]);
     expect(screen.container.textContent).toContain("const needle = 2;");
     expect(screen.container.textContent).toContain(`${"a".repeat(100)}!needle`);
+
+    await using reported = await render(
+      <div>
+        <FileSearchResults
+          pattern="needle"
+          caseInsensitive
+          workspaceRoot={undefined}
+          results={[{ fileName: "a.ts", line: 1, preview: "const Needle = needle;" }]}
+        />
+        <FileSearchResults
+          pattern="needle"
+          caseInsensitive={false}
+          workspaceRoot={undefined}
+          results={[{ fileName: "b.ts", line: 2, preview: "const NEEDLE = needle;" }]}
+        />
+        <FileSearchResults
+          pattern="needle|^ token"
+          workspaceRoot={undefined}
+          results={[
+            { fileName: "c.ts", line: 3, preview: " token" },
+            { fileName: "c.ts", line: 4, preview: "needle NEEDLE" },
+          ]}
+        />
+        <FileSearchResults
+          pattern="a+$|needle"
+          workspaceRoot={undefined}
+          results={[{ fileName: "d.ts", line: 5, preview: `${"a".repeat(50_000)}!NEEDLE` }]}
+        />
+      </div>,
+      { router: false },
+    );
+    expect(marks(reported.container)).toEqual(["Needle", "needle", "needle", "needle"]);
+    expect(reported.container.textContent).toContain(`${"a".repeat(50_000)}!NEEDLE`);
   });
 });
