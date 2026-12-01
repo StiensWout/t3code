@@ -1353,3 +1353,20 @@ it.effect("store key prefixes match keys whose next character is the highest cod
     }).pipe(Effect.provide(layerKeyValues)),
   ),
 );
+
+it.effect("cancellation cleanup can proceed while an offline launch is still pending", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const runId = "offline-launch";
+      yield* store.stepStarted(runId, "write", "agent");
+      yield* store.rememberLaunch(runId, "write", { environment: "offline", requestId: "launch" });
+      yield* store.stepEnded(runId, "write", "failed", "Lost the launch reply");
+      assert.isFalse(yield* store.cancelStopReady(runId));
+
+      yield* store.stepsCancelled(runId, "onEnd", [], true);
+      assert.isTrue(yield* store.cancelStopReady(runId));
+      assert.lengthOf(yield* store.pendingLaunches(runId), 1);
+    }),
+  ),
+);

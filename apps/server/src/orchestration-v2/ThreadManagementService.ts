@@ -511,6 +511,7 @@ export interface ThreadManagementServiceShape {
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<boolean>;
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
+  readonly fenceThreadLaunch: Orchestrator.OrchestratorV2["Service"]["fenceThreadLaunch"];
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
@@ -2026,6 +2027,7 @@ const make = Effect.gen(function* () {
     submitRunOutput,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,
+    fenceThreadLaunch: orchestrator.fenceThreadLaunch,
     hasReceipt,
     waitForThread,
     settleAfterRun,

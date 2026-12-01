@@ -1283,7 +1283,8 @@ export const make = Effect.gen(function* () {
                 INSERT INTO workflow_marks (run_id, name, count)
                 SELECT ${runId}, ${CANCEL_STOP_PASS}, 1 WHERE EXISTS (
                   SELECT 1 FROM workflow_steps
-                  WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+                  WHERE run_id = ${runId}
+                    AND ((kind = 'agent' AND status = 'running') OR pending_launch_json IS NOT NULL)
                 )
                 ON CONFLICT (run_id, name) DO NOTHING
               `;
@@ -1297,15 +1298,11 @@ export const make = Effect.gen(function* () {
     ),
     cancelStopReady: Effect.fn("WorkflowStore.cancelStopReady")(function* (runId) {
       const rows = yield* sql`
-        SELECT 1 WHERE NOT EXISTS (
-          SELECT 1 FROM workflow_steps WHERE run_id = ${runId} AND pending_launch_json IS NOT NULL
-        ) AND (
-          EXISTS (
-            SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
-          ) OR NOT EXISTS (
-            SELECT 1 FROM workflow_steps
-            WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
-          )
+        SELECT 1 WHERE EXISTS (
+          SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
+        ) OR NOT EXISTS (
+          SELECT 1 FROM workflow_steps WHERE run_id = ${runId}
+            AND ((kind = 'agent' AND status = 'running') OR pending_launch_json IS NOT NULL)
         )
       `.pipe(Effect.orDie);
       return rows.length > 0;

@@ -455,6 +455,8 @@ export interface OrchestratorV2Shape {
     childThreadId: ThreadId,
     taskId?: NodeId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  /** Prevent a launch that has not committed from claiming its thread later. */
+  readonly fenceThreadLaunch: (commandId: CommandId) => Effect.Effect<boolean, OrchestratorV2Error>;
   readonly interruptRunFollowingRestart: (
     command: Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }>,
   ) => Effect.Effect<
@@ -17562,6 +17564,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : dispatch;
   });
 
+  const fenceThreadLaunch: OrchestratorV2Shape["fenceThreadLaunch"] = Effect.fn(
+    "Orchestrator.fenceThreadLaunch",
+  )(function* (commandId) {
+    const threadId = ThreadId.make(commandId);
+    return yield* threadDispatch.withLock(
+      threadId,
+      eventSink
+        .commitRejectedCommand({
+          commandId,
+          threadId,
+          commandType: "thread.create",
+          rejectedAt: yield* DateTime.now,
+          error: "The launch was cancelled before it was accepted.",
+        })
+        .pipe(
+          Effect.map((receipt) => receipt.status === "rejected"),
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorDispatchError({ commandId, commandType: "thread.create", cause }),
+          ),
+        ),
+    );
+  });
+
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =
     Effect.fn("Orchestrator.interruptRunFollowingRestart")(function* (command) {
       return yield* threadDispatch.withLock(
@@ -18148,6 +18174,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     recoverDelegatedTask,
     cancelDelegatedTask,
     delegatedTaskResultPending,
+    fenceThreadLaunch,
     interruptRunFollowingRestart,
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {

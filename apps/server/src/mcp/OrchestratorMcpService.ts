@@ -3999,6 +3999,9 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           reason: agentStopReason(input.reason),
+          ...(input.followRestart === true && scope.client?.linked === true
+            ? { followRestart: true }
+            : {}),
         })
         .pipe(
           Effect.mapError((error) =>

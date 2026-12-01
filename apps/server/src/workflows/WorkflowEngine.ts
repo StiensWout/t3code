@@ -1223,8 +1223,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
               runId,
               launch.name,
               recoverLaunch(launch).pipe(
+                Effect.tapError((error) => store.stepDetail(runId, launch.name, error.reason)),
                 Effect.flatMap((turn) =>
-                  turn === undefined ? Effect.void : Effect.asVoid(stopTurn(turn, { once: true })),
+                  turn === undefined
+                    ? Effect.void
+                    : Effect.asVoid(stopTurn(turn, { once: true, followRestart: true })),
                 ),
               ),
             );

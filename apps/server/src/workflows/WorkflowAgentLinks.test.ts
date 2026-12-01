@@ -486,3 +486,31 @@ it.effect("a cancellation stop asks once and distinguishes missing turns from li
     }
   }),
 );
+
+it.effect("keeps a launch pending on an older peer and follows restarts after upgrade", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_thread_launch_lookup: [
+        new OrchestratorMcpFailure({ code: "invalid_request", message: "Unknown tool" }),
+        { threadId: "thread-1", runId: "turn-1" },
+      ],
+      t3_thread_interrupt: [{ status: "interrupt_requested" }],
+    });
+    const links = yield* WorkflowAgentLinks.make.pipe(Effect.provide(there.layer));
+    const launch = { environment: "env-b", requestId: "lost-launch" };
+    const error = yield* Effect.flip(links.recoverLaunch(launch));
+    assert.isNotTrue(error.final);
+    assert.include(error.reason, "Update it");
+    const turn = yield* links.recoverLaunch(launch);
+    assert.isDefined(turn);
+    if (turn === undefined) return;
+    assert.equal(
+      yield* links.interrupt(turn.threadId, "env-b", turn.turnId, {
+        once: true,
+        followRestart: true,
+      }),
+      "stopped",
+    );
+    assert.include(there.calls.at(-1)?.arguments, { runId: "turn-1", followRestart: true });
+  }),
+);

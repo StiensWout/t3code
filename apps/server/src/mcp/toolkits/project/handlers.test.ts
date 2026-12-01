@@ -15,6 +15,8 @@ import {
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
   ThreadId,
+  RunId,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -81,6 +83,7 @@ const clientLaunchHarness = (input: {
   const projectDefaults: { model: ModelSelection | null } = {
     model: input.overrideModel === undefined ? modelSelection : null,
   };
+  const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
   const layerDependencies = Layer.mergeAll(
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input.providers ?? []),
@@ -136,6 +139,8 @@ const clientLaunchHarness = (input: {
       capabilities: new Set(["orchestration" as const]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
+      fenceThreadLaunch: (commandId) => Effect.succeed(!projections.has(ThreadId.make(commandId))),
+      getProjectThreadRecords: ({ threadId }) => Effect.succeed(projections.get(threadId)!),
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
         if (threadId === input.callerThread?.id) return Effect.succeed(input.callerThread);
@@ -173,17 +178,28 @@ const clientLaunchHarness = (input: {
             }),
           );
         }
+        const projection = {
+          thread: {
+            id: launch.threadId,
+            projectId: launch.projectId,
+            title: launch.title,
+            modelSelection: launch.modelSelection,
+          },
+          runs:
+            launch.initialMessage === undefined
+              ? []
+              : [
+                  {
+                    id: RunId.make("original-turn"),
+                    userMessageId: launch.initialMessage.messageId,
+                    status: "running",
+                  },
+                ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        if (launch.threadId !== undefined) projections.set(launch.threadId, projection);
         return Effect.succeed({
           threadId: launch.threadId,
-          projection: {
-            thread: {
-              id: launch.threadId,
-              projectId: launch.projectId,
-              title: launch.title,
-              modelSelection: launch.modelSelection,
-            },
-            runs: [],
-          },
+          projection,
           resumed: false,
         } as unknown as ThreadLaunch.ThreadLaunchResult);
       },
@@ -747,10 +763,10 @@ it.effect("a launch retried with the same clientRequestId replays the first one"
   }),
 );
 
-it.effect("looking up an unaccepted launch does not create a thread", () =>
+it.effect("linked launch recovery reads the original turn and never launches one", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-    const { dependencies } = clientLaunchHarness({
+    const { dependencies, projectId } = clientLaunchHarness({
       runtimeModeCeiling: "auto",
       linked: true,
       launched,
@@ -760,12 +776,22 @@ it.effect("looking up an unaccepted launch does not create a thread", () =>
         McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
       ),
     );
-    const result = yield* toolkit
-      .handle("t3_thread_launch_lookup", { clientRequestId: "unaccepted" })
+    const clientRequestId = "accepted";
+    const launch = yield* toolkit
+      .handle("t3_thread_launch", { projectId, title: "Fix", message: "Fix it", clientRequestId })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    const lookup = (clientRequestId: string) =>
+      toolkit
+        .handle("t3_thread_launch_lookup", { clientRequestId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
-    expect(result.at(-1)?.result).toMatchObject({ code: "thread_not_found" });
-    expect(launched).toHaveLength(0);
+    expect((yield* lookup("unaccepted")).at(-1)?.result).toMatchObject({
+      code: "thread_not_found",
+    });
+    const accepted = launch.at(-1)?.result;
+    expect(accepted).toMatchObject({ threadId: launched[0]?.threadId, runId: "original-turn" });
+    expect((yield* lookup(clientRequestId)).at(-1)?.result).toEqual(accepted);
+    expect(launched).toHaveLength(1);
   }),
 );
 

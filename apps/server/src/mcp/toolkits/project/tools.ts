@@ -199,12 +199,14 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
 
 const ThreadLaunchLookupTool = Tool.make("t3_thread_launch_lookup", {
   ...shared,
-  description: "Find the thread and original turn accepted for a linked launch request ID.",
+  description:
+    "Find the original turn for a linked launch request ID, or refuse a launch that has yet to commit.",
   parameters: Schema.Struct({ clientRequestId: OrchestratorMcpClientRequestId }),
   success: ThreadLaunchTool.successSchema,
   dependencies: [...shared.dependencies, Digest.Digest],
 })
-  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
 const ThreadImportTool = Tool.make("t3_thread_import", {

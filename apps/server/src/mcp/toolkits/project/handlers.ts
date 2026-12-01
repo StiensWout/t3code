@@ -248,19 +248,28 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
 );
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-  t3_thread_launch_lookup: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      if (scope.client?.linked !== true) {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Only a linked environment can look up its launch request.",
-        });
-      }
-      const id = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
-      const { projection } = yield* readThread(ThreadId.make(id), ["runs"]);
-      return launchReply(scope, projection, MessageId.make(id));
-    }),
+  t3_thread_launch_lookup: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (scope.client?.linked !== true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only a linked environment can look up its launch request.",
+          });
+        }
+        const id = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+        const { threads } = yield* readCaller();
+        if (yield* threads.fenceThreadLaunch(id).pipe(Effect.mapError(unavailable))) {
+          return yield* new OrchestratorMcpFailure({
+            code: "thread_not_found",
+            message: "The launch was cancelled before it was accepted.",
+          });
+        }
+        const { projection } = yield* readThread(ThreadId.make(id), ["runs"]);
+        return launchReply(scope, projection, MessageId.make(id));
+      }),
+    { linkedCallers: "allowed" },
   ),
   t3_thread_launch: McpToolAccess.startsThreads(
     (input) => input,

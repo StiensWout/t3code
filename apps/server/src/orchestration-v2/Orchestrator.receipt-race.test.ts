@@ -167,3 +167,28 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
     }
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("a launch cancellation wins against a delayed thread create", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const commandId = CommandId.make("mcp:launch:delayed");
+    const threadId = ThreadId.make(commandId);
+    const launch = orchestrator.dispatch({
+      type: "thread.create",
+      commandId,
+      threadId,
+      projectId: ProjectId.make("project:receipt-race"),
+      title: "Delayed launch",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    assert.isTrue(yield* orchestrator.fenceThreadLaunch(commandId));
+    assert.equal((yield* Effect.flip(launch))._tag, "OrchestratorCommandPreviouslyRejectedError");
+    assert.isNull(yield* orchestrator.getThreadShell(threadId));
+  }).pipe(Effect.provide(layerTest)),
+);

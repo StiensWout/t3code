@@ -267,8 +267,10 @@ export const make = Effect.gen(function* () {
           ? Effect.undefined
           : Effect.fail(
               new WorkflowAgentError({
-                reason: refused(environment, tool, error),
-                final: isFinal(error),
+                reason:
+                  error.code === "invalid_request"
+                    ? `Linked environment ${environment} could not check the cancelled launch. Update it to a version that supports launch cancellation. ${error.message}`
+                    : refused(environment, tool, error),
               }),
             ),
       ),
@@ -371,6 +373,7 @@ export const make = Effect.gen(function* () {
     const request = callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
       threadId,
       ...(runId === undefined ? {} : { runId }),
+      ...(options?.followRestart === true ? { followRestart: true } : {}),
       reason: "Its workflow run was cancelled",
     });
     return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
@@ -383,7 +386,7 @@ export const make = Effect.gen(function* () {
           : Effect.fail(
               new WorkflowAgentError({
                 reason: refused(environment, tool, error),
-                final: isFinal(error),
+                final: options?.followRestart !== true && isFinal(error),
               }),
             ),
       ),
