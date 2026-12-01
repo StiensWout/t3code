@@ -299,6 +299,11 @@ export function useComposerStash(input: {
       setComposerTrigger(null);
     }
 
+    // Pastes still compressing already hold their slots; restored attachments must not take them.
+    const reservedAttachmentSlots = () =>
+      (pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0) +
+      countPreparingComposerImages(attachmentTargetKey);
+
     let unrestoredFileNames: string[] = [];
     const expiredFileNames: string[] = [];
     let restoredFileCount = 0;
@@ -373,7 +378,7 @@ export function useComposerStash(input: {
       }
       const capacity = remainingComposerAttachmentSlots(
         readAttachmentDraft().images.length + composerFilesNow.length,
-        pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0,
+        reservedAttachmentSlots(),
       );
       const filesToAppend = appendedFiles.slice(0, capacity);
       const skippedFiles = appendedFiles.slice(capacity);
@@ -438,7 +443,7 @@ export function useComposerStash(input: {
       const existingDedupKeys = new Set(attachmentDraft.images.map(composerImageDedupKey));
       const capacity = remainingComposerAttachmentSlots(
         attachmentDraft.images.length + attachmentDraft.files.length + restoredFileCount,
-        pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0,
+        reservedAttachmentSlots(),
       );
       const pending = hydrateImagesFromPersisted(entry.attachments).filter(
         (image) =>
