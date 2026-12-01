@@ -133,14 +133,16 @@ function Surface({
   const [shown, setShown] = useState(() => fileOf(path, draft ?? source, revision));
   const [edited, setEdited] = useState<string | null>(draft ?? null);
   const [problems, setProblems] = useState<ReadonlyArray<WorkflowDefinitionProblem>>([]);
+  const [problemSource, setProblemSource] = useState<string | null>(null);
   // The last save wrote the file, so its problems are why it does not run, not why it was refused.
   const [written, setWritten] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // The text a save in flight is writing, so its own echo from disk is told from a real change.
   const [savingText, setSavingText] = useState<string | null>(null);
   const saving = savingText !== null;
-  // The last save was refused, so a draft undone while it was out can follow the file again.
-  const [refused, setRefused] = useState(false);
+  const [unsuccessfulSave, setUnsuccessfulSave] = useState<{ readonly diskAtStart: string } | null>(
+    null,
+  );
   const [savedOnce, setSavedOnce] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // Set once the file is deleted, so leaving it does not ask about a draft of a file that is gone.
@@ -156,9 +158,9 @@ function Surface({
   }, []);
   const [seenRevision, setSeenRevision] = useState(revision);
   const editorRef = useRef<DefinitionEditor | null>(null);
-  const dirty = edited !== null && edited !== baseline;
   const matchesBaseline = (text: string) =>
     normalizeLineBreaks(text) === normalizeLineBreaks(baseline);
+  const dirty = edited !== null && !matchesBaseline(edited);
   const followDisk = () => {
     setBaseline(source);
     setShown(fileOf(path, source, revision));
@@ -169,10 +171,12 @@ function Surface({
     followDisk();
     setProblems([]);
   };
-  if (refused) setRefused(false);
-  if (refused && (stale || source !== seen) && (edited === null || matchesBaseline(edited))) {
+  // A disk update matching the submitted text may have been treated as the save's echo.
+  if (unsuccessfulSave !== null) setUnsuccessfulSave(null);
+  if (unsuccessfulSave !== null && !dirty && (stale || source !== unsuccessfulSave.diskAtStart)) {
     setSeen(source);
     followDisk();
+    if (written) setProblems([]);
   } else if (source !== seen) {
     setSeen(source);
     // With nothing of the person's own in the editor, it follows the file.
@@ -198,13 +202,17 @@ function Surface({
     const result = await save({ environmentId, input: { name, source: edited } });
     setSavingText(null);
     if (result._tag === "Failure") {
+      setUnsuccessfulSave({ diskAtStart: source });
       if (!isAtomCommandInterrupted(result)) setFailure(String(squashAtomCommandFailure(result)));
       return;
     }
     setProblems(result.value.problems);
+    setProblemSource(edited);
     setWritten(result.value.changed);
-    setRefused(!result.value.changed);
-    if (!result.value.changed) return;
+    if (!result.value.changed) {
+      setUnsuccessfulSave({ diskAtStart: source });
+      return;
+    }
     setBaseline(edited);
     setStaleAt((now) => staleAfterSave(now, overwrote));
     setSavedOnce(true);
@@ -239,15 +247,16 @@ function Surface({
     enableBeforeUnload: () => dirty && !released.current,
   });
 
+  const showSaveMarkers = written || (edited !== null && edited === problemSource);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the editor draws markers itself and takes them only through its own method
   useEffect(() => {
-    editorRef.current?.setMarkers(markersOf(problems));
-  }, [problems]);
+    editorRef.current?.setMarkers(showSaveMarkers ? markersOf(problems) : []);
+  }, [problems, showSaveMarkers]);
 
   const editorOptions: EditorOptions<"file", undefined, undefined> = {
     onAttach: (editor) => {
       editorRef.current = editor;
-      editor.setMarkers(markersOf(problems));
+      editor.setMarkers(showSaveMarkers ? markersOf(problems) : []);
     },
     onComplete: () => {
       editorRef.current = null;
@@ -304,7 +313,7 @@ function Surface({
           </Button>
         </div>
       ) : null}
-      {onDisk.length > 0 && problems.length === 0 ? (
+      {onDisk.length > 0 && (!written || problems.length === 0) ? (
         <ProblemList
           title={gt("The file on disk does not load. The last version that did keeps running.")}
           problems={onDisk}
