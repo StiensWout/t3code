@@ -137,11 +137,10 @@ function Surface({
   const [written, setWritten] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // The text a save in flight is writing, so its own echo from disk is told from a real change.
-  const [saveAttempt, setSaveAttempt] = useState<{ readonly text: string } | "refused" | null>(
-    null,
-  );
-  const savingText = saveAttempt === "refused" ? null : (saveAttempt?.text ?? null);
+  const [savingText, setSavingText] = useState<string | null>(null);
   const saving = savingText !== null;
+  // The last save was refused, so a draft undone while it was out can follow the file again.
+  const [refused, setRefused] = useState(false);
   const [savedOnce, setSavedOnce] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // Set once the file is deleted, so leaving it does not ask about a draft of a file that is gone.
@@ -170,9 +169,7 @@ function Surface({
     followDisk();
     setProblems([]);
   };
-  // Undo can leave the editor clean while it is still waiting to find out what the save wrote.
-  const refused = saveAttempt === "refused";
-  if (refused) setSaveAttempt(null);
+  if (refused) setRefused(false);
   if (refused && (stale || source !== seen) && (edited === null || matchesBaseline(edited))) {
     setSeen(source);
     followDisk();
@@ -196,17 +193,17 @@ function Surface({
     // Saving over a change on disk that was already shown is a choice. One that lands while this
     // save is out is not, and stays shown.
     const overwrote = staleAt;
-    setSaveAttempt({ text: edited });
+    setSavingText(edited);
     setFailure(null);
     const result = await save({ environmentId, input: { name, source: edited } });
+    setSavingText(null);
     if (result._tag === "Failure") {
-      setSaveAttempt(null);
       if (!isAtomCommandInterrupted(result)) setFailure(String(squashAtomCommandFailure(result)));
       return;
     }
     setProblems(result.value.problems);
     setWritten(result.value.changed);
-    setSaveAttempt(result.value.changed ? null : "refused");
+    setRefused(!result.value.changed);
     if (!result.value.changed) return;
     setBaseline(edited);
     setStaleAt((now) => staleAfterSave(now, overwrote));
