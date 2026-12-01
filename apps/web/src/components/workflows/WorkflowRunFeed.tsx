@@ -416,9 +416,10 @@ export function WorkflowRunFeed({
     if (question != null) {
       setPicked(null);
       const card = questionCards.current.get(question.name);
+      const answers = card?.querySelector<HTMLDivElement>("[data-workflow-answers]");
       card?.scrollIntoView({ block: "nearest" });
-      card?.querySelector("[data-workflow-answer]")?.scrollIntoView({ block: "nearest" });
-      card?.focus({ preventScroll: true });
+      answers?.querySelector("button")?.scrollIntoView({ block: "nearest" });
+      answers?.focus({ preventScroll: true });
       return;
     }
     setPicked(key);
@@ -592,7 +593,6 @@ export function WorkflowRunFeed({
                   if (element === null) questionCards.current.delete(question.name);
                   else questionCards.current.set(question.name, element);
                 }}
-                tabIndex={-1}
                 className="mt-4 max-w-3xl"
               >
                 <WorkflowQuestionCard
@@ -1985,13 +1985,12 @@ function WorkflowQuestionCard({
           ))}
         </div>
       )}
-      <div className="mt-2.5 flex flex-wrap items-start gap-2">
+      <div data-workflow-answers tabIndex={-1} className="mt-2.5 flex flex-wrap items-start gap-2">
         {view.choices.map((choice, index) => (
           <div key={choice.value} className="flex flex-col items-start gap-1">
             <Button
               size="sm"
               variant={index === 0 ? "default" : "outline"}
-              data-workflow-answer
               disabled={busy || !canAnswer}
               onClick={() => void choose(choice)}
             >
