@@ -128,51 +128,6 @@ it.effect("a run still waits while one of the things it started side by side is 
   ),
 );
 
-it.effect("orders step completions around a question that opens at the same time", () =>
-  withStore(
-    Effect.gen(function* () {
-      const store = yield* WorkflowStore.WorkflowStore;
-      yield* store.runStarted({
-        runId: "release",
-        workflow: "release",
-        version: 1,
-        engineTag: "release@1",
-        idempotencyKey: "one",
-        input: {},
-      });
-      yield* store.stepStarted("release", "lint", "step");
-      yield* store.stepStarted("release", "build", "step");
-      yield* store.stepEnded("release", "lint", "completed", null);
-      yield* store.waitOpened({
-        runId: "release",
-        name: "approve",
-        workflow: "release",
-        key: undefined,
-        token: "approve",
-        schemaJson: "{}",
-        requestJson: '{"title":"Approve?"}',
-        watchJson: null,
-        deadline: null,
-      });
-      yield* store.stepEnded("release", "build", "completed", null);
-
-      const [question] = yield* store.requests;
-      const steps = yield* store.steps("release");
-      assert.isDefined(question);
-      assert.deepStrictEqual(
-        steps.map((step) => step.ended_at),
-        [question!.opened_at, question!.opened_at],
-      );
-      assert.deepStrictEqual(
-        steps
-          .filter((step) => Number(step.ended_sequence) < Number(question!.opened_sequence))
-          .map((step) => step.name),
-        ["lint"],
-      );
-    }),
-  ),
-);
-
 it.effect("a key is taken by the first run started under it, whatever its version", () =>
   withStore(
     Effect.gen(function* () {

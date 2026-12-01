@@ -999,19 +999,25 @@ export const make = Effect.gen(function* () {
       const opened = yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            const sequence =
-              wait.requestJson === null ? null : yield* nextHistorySequence(wait.runId);
-            return yield* sql`
+            const rows = yield* sql`
               INSERT INTO workflow_waits (
                 run_id, name, workflow, token, key, schema_json, request_json, watch_json, deadline,
-                opened_at, opened_sequence
+                opened_at
               ) SELECT
                 ${wait.runId}, ${wait.name}, ${wait.workflow}, ${wait.token}, ${wait.key ?? null},
-                ${wait.schemaJson}, ${wait.requestJson}, ${wait.watchJson}, ${wait.deadline}, ${at}, ${sequence}
+                ${wait.schemaJson}, ${wait.requestJson}, ${wait.watchJson}, ${wait.deadline}, ${at}
               FROM workflow_runs WHERE run_id = ${wait.runId} AND ended_at IS NULL
               ON CONFLICT (run_id, name) DO NOTHING
               RETURNING name
             `;
+            if (rows.length > 0 && wait.requestJson !== null) {
+              const sequence = yield* nextHistorySequence(wait.runId);
+              yield* sql`
+                UPDATE workflow_waits SET opened_sequence = ${sequence}
+                WHERE run_id = ${wait.runId} AND name = ${wait.name}
+              `;
+            }
+            return rows;
           }),
         )
         .pipe(Effect.orDie);
@@ -1273,7 +1279,7 @@ export const make = Effect.gen(function* () {
         const closed = yield* sql
           .withTransaction(
             Effect.gen(function* () {
-              const rows = yield* sql`
+              const rows = yield* sql<{ name: string }>`
               UPDATE workflow_steps SET status = 'failed', detail = 'cancelled', ended_at = ${at}
               WHERE run_id = ${runId} AND status = 'running' AND name != ${except}
                 AND (
@@ -1288,6 +1294,16 @@ export const make = Effect.gen(function* () {
                 )
               RETURNING name
             `;
+              if (rows.length > 0) {
+                const sequence = yield* nextHistorySequence(runId);
+                yield* sql`
+                  UPDATE workflow_steps SET ended_sequence = ${sequence}
+                  WHERE run_id = ${runId} AND ${sql.in(
+                    "name",
+                    rows.map((row) => row.name),
+                  )}
+                `;
+              }
               if (closeAgentSteps) {
                 yield* sql`
                 INSERT INTO workflow_marks (run_id, name, count)

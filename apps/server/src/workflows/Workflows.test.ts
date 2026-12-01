@@ -1093,6 +1093,62 @@ const status =
   (run: WorkflowRun) =>
     statuses.includes(run.status);
 
+it.effect("reads step and question order when they share a timestamp", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot, clock } = yield* harness(exposed.layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        yield* clock.close;
+        yield* store.runStarted({
+          runId: "release",
+          workflow: "release",
+          version: 1,
+          engineTag: "release@1",
+          idempotencyKey: "one",
+          input: {},
+        });
+        yield* store.stepStarted("release", "lint", "step");
+        yield* store.stepStarted("release", "build", "step");
+        yield* store.stepEnded("release", "lint", "completed", null);
+        const open = store.waitOpened({
+          runId: "release",
+          name: "approve",
+          workflow: "release",
+          key: undefined,
+          token: "approve",
+          schemaJson: "{}",
+          requestJson: '{"title":"Approve?"}',
+          watchJson: null,
+          deadline: null,
+        });
+        yield* open;
+        yield* open;
+        yield* store.stepEnded("release", "build", "completed", null);
+
+        const { steps } = yield* workflows.get("release");
+        const [question] = yield* workflows.questions;
+        const lint = steps.find((step) => step.name === "lint");
+        const build = steps.find((step) => step.name === "build");
+        assert.deepStrictEqual(
+          [lint?.endedAt, build?.endedAt],
+          [question?.askedAt, question?.askedAt],
+        );
+        const before = lint?.endedSequence;
+        const asked = question?.openedSequence;
+        const after = build?.endedSequence;
+        assert.isNumber(before);
+        assert.isNumber(asked);
+        assert.isNumber(after);
+        assert.equal(asked, before! + 1);
+        assert.equal(after, asked! + 1);
+      }).pipe(Effect.ensuring(clock.open)),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a paused run with an infinite retry delay stays readable and resumable", () =>
   Effect.gen(function* () {
     const paused = yield* Deferred.make<void>();

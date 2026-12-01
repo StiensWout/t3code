@@ -846,7 +846,7 @@ describe("WorkflowRunsView", () => {
     setup(
       {
         runs: [run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" })],
-        questions: [question],
+        questions: [],
       },
       {
         ship: [
@@ -865,65 +865,86 @@ describe("WorkflowRunsView", () => {
     await using _desktop = await desktop();
     await using screen = await render(page("ship"));
 
-    await expect.element(screen.getByText("The diff touches the installer.")).toBeVisible();
-    await expect
-      .element(screen.getByRole("region", { name: "What happened" }))
-      .toMatchTextContent(/lint.*build/);
-  });
-
-  it("keeps only results recorded before a question from a quick group", async () => {
-    const justBefore = "2026-11-01T00:03:59.999Z";
-    const asked = { ...question, openedSequence: 2 };
-    const lint = {
-      ...step({
-        name: "lint",
-        kind: "step",
-        startedAt: justBefore,
-        endedAt: asked.askedAt,
-        result: "Lint passed",
-      }),
-      endedSequence: 1,
-    };
-    const build = {
-      ...step({
-        name: "build",
-        kind: "step",
-        startedAt: justBefore,
-        endedAt: asked.askedAt,
-        result: "Build passed",
-      }),
-      endedSequence: 3,
-    };
-    setup(
-      {
-        runs: [run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" })],
-        questions: [asked],
-      },
-      {
-        ship: [
-          lint,
-          build,
-          step({
-            name: "approve",
-            kind: "ask",
-            status: "running",
-            startedAt: justBefore,
-            endedAt: null,
-          }),
-        ],
-      },
-    );
-    await using _desktop = await desktop();
-    await using screen = await render(page("ship"));
-
     const context = screen.getByRole("region", { name: "What happened" });
-    await expect.element(context).toMatchTextContent(/Lint passed/);
-    await expect.element(context).not.toMatchTextContent(/Build passed/);
-
-    state.snapshot = { ...state.snapshot, questions: [] };
+    await expect.element(context).toMatchTextContent(/lint.*build/);
+    state.snapshot = { ...state.snapshot, questions: [question] };
     await screen.rerender(page("ship"));
-    await expect.element(context).toBeEmptyDOMElement();
+    await expect.element(screen.getByText("The diff touches the installer.")).toBeVisible();
+    await expect.element(context).toMatchTextContent(/lint.*build/);
   });
+
+  it.each([
+    {
+      openedSequence: 2,
+      endedSequence: 1,
+      earlyEnd: "2026-11-01T00:04:00.000Z",
+      lateEnd: "2026-11-01T00:04:00.000Z",
+    },
+    {
+      openedSequence: 0,
+      endedSequence: 0,
+      earlyEnd: "2026-11-01T00:03:59.999Z",
+      lateEnd: "2026-11-01T00:03:59.998Z",
+    },
+  ])(
+    "keeps only earlier quick results for question sequence $openedSequence",
+    async ({ openedSequence, endedSequence, earlyEnd, lateEnd }) => {
+      const justBefore = "2026-11-01T00:03:59.999Z";
+      const asked = { ...question, openedSequence };
+      const lint = {
+        ...step({
+          name: "lint",
+          kind: "step",
+          startedAt: "2026-11-01T00:03:59.997Z",
+          endedAt: earlyEnd,
+          result: "Lint passed",
+        }),
+        endedSequence,
+      };
+      const build = {
+        ...step({
+          name: "build",
+          kind: "step",
+          startedAt: "2026-11-01T00:03:59.998Z",
+          endedAt: lateEnd,
+          result: "Build passed",
+        }),
+        endedSequence: 3,
+      };
+      setup(
+        {
+          runs: [
+            run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" }),
+          ],
+          questions: [asked],
+        },
+        {
+          ship: [
+            lint,
+            build,
+            step({
+              name: "approve",
+              kind: "ask",
+              status: "running",
+              startedAt: justBefore,
+              endedAt: null,
+            }),
+          ],
+        },
+      );
+      await using _desktop = await desktop();
+      await using screen = await render(page("ship"));
+
+      const context = screen.getByRole("region", { name: "What happened" });
+      await expect.element(context).toMatchTextContent(/Lint passed/);
+      await expect.element(context).not.toMatchTextContent(/Build passed/);
+
+      state.snapshot = { ...state.snapshot, questions: [] };
+      await screen.rerender(page("ship"));
+      await expect.element(context).toMatchTextContent(/Lint passed/);
+      await expect.element(context).not.toMatchTextContent(/Build passed/);
+    },
+  );
 
   it("narrows to a kind picked from the counts, and shows the question above the steps", async () => {
     localStorage.removeItem(KIND_KEY);

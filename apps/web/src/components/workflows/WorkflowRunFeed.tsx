@@ -238,6 +238,7 @@ export function WorkflowRunFeed({
   const nowMs = node.run.endedAt === null ? clockMs : Date.parse(node.run.endedAt);
   const panel = useRef<HTMLElement | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [lastQuestion, setLastQuestion] = useState<WorkflowQuestion>();
   // Steps already there when the run opens are simply shown; only later ones arrive with motion.
   const [openedAtMs] = useState(() => Date.now());
   const detail = useEnvironmentQuery(
@@ -432,18 +433,28 @@ export function WorkflowRunFeed({
     : askBeat?.name;
   const asking = questionName !== undefined;
   const question = node.questions.find((question) => question.name === questionName);
+  if (question !== undefined && question !== lastQuestion) {
+    setLastQuestion(question);
+  }
+  // The pending question can disappear before its step stops running.
+  const boundary =
+    question ??
+    (lastQuestion?.runId === run.runId && lastQuestion.name === questionName
+      ? lastQuestion
+      : undefined);
+  const askedAt = boundary === undefined ? askBeat?.startMs : Date.parse(boundary.askedAt);
+  const openedSequence = boundary?.openedSequence ?? 0;
   const stepsBefore = new Set(
-    question === undefined
+    askedAt === undefined
       ? []
       : (steps ?? [])
-          .filter(
-            (step) =>
-              step.status !== "running" &&
-              step.endedAt !== null &&
-              (step.endedSequence !== undefined && question.openedSequence !== undefined
-                ? step.endedSequence < question.openedSequence
-                : Date.parse(step.endedAt) < Date.parse(question.askedAt)),
-          )
+          .filter((step) => {
+            if (step.status === "running" || step.endedAt === null) return false;
+            const endedSequence = step.endedSequence ?? 0;
+            return boundary !== undefined && (endedSequence !== 0 || openedSequence !== 0)
+              ? endedSequence < openedSequence
+              : Date.parse(step.endedAt) < askedAt;
+          })
           .map((step) => step.name),
   );
   const beatsBefore = beats.filter((beat) => stepsBefore.has(beat.name));
