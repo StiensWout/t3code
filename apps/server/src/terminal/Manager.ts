@@ -2143,47 +2143,58 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     // A UTF-16 code unit is at most three UTF-8 bytes, so keystrokes skip the scan.
     data.length * 3 > canonicalLineBytes &&
     data.split(/[\r\n]/).some((line) => Buffer.byteLength(line) > canonicalLineBytes);
-  // `true` once a shell has been seen reading raw; a Deferred from its first input until then,
-  // which resolves `false` when the shell is still reading whole lines at the deadline.
-  const firstInputs = new WeakMap<PtyAdapter.PtyProcess, Deferred.Deferred<boolean> | true>();
+  // A new shell's first input starts watching for its line editor to read raw. `true` once it
+  // does; `false` when the shell still read whole lines at the deadline, so typing goes through
+  // and the next long line looks again.
+  type RawInputWatch = { readonly ready: Deferred.Deferred<boolean>; deadline: number };
+  const firstInputs = new WeakMap<PtyAdapter.PtyProcess, RawInputWatch | boolean>();
   // Long enough for slow startup files; a shell with no line editor never reads raw.
-  const rawInputWait = "60 seconds";
+  const rawInputWaitMillis = Duration.toMillis("60 seconds");
 
   const watchRawInput = Effect.fnUntraced(function* (
     session: TerminalSessionState,
     process: PtyAdapter.PtyProcess,
-    retryAfterDeadline: boolean,
   ) {
-    const raw = Deferred.makeUnsafe<boolean>();
+    const watch: RawInputWatch = {
+      ready: Deferred.makeUnsafe<boolean>(),
+      deadline: clock.currentTimeMillisUnsafe() + rawInputWaitMillis,
+    };
+    firstInputs.set(process, watch);
     let changed = Deferred.makeUnsafe<void>();
     const wake = () => Deferred.doneUnsafe(changed, Effect.void);
     // A line editor enters raw mode and then draws its prompt, so output is when to look again;
     // the interval covers one that draws nothing.
     const stopData = process.onData(wake);
     const stopExit = process.onExit(wake);
+    const untilDeadline = Effect.gen(function* () {
+      let remaining: number;
+      while ((remaining = watch.deadline - clock.currentTimeMillisUnsafe()) > 0) {
+        yield* Effect.sleep(Duration.millis(remaining));
+      }
+      return false;
+    });
     yield* Effect.gen(function* () {
       while (session.process === process && session.status === "running") {
         const next = Deferred.makeUnsafe<void>();
         changed = next;
-        if ((yield* canonicalInput(process)) !== true) return;
+        if ((yield* canonicalInput(process)) !== true) return true;
         yield* Deferred.await(next).pipe(Effect.timeoutOption("1 second"));
       }
+      return true;
     }).pipe(
-      Effect.timeoutOption(rawInputWait),
+      Effect.raceFirst(untilDeadline),
       Effect.onExit((exit) =>
         Effect.sync(() => {
           stopData();
           stopExit();
-          const ready = Exit.isSuccess(exit) && Option.isSome(exit.value);
-          // A write that gave up leaves the next one to look again; keystrokes stop looking.
-          if (ready || !retryAfterDeadline) firstInputs.set(process, true);
-          else firstInputs.delete(process);
-          Deferred.doneUnsafe(raw, Effect.succeed(ready));
+          const ready = Exit.isSuccess(exit) && exit.value;
+          firstInputs.set(process, ready);
+          Deferred.doneUnsafe(watch.ready, Effect.succeed(ready));
         }),
       ),
       Effect.forkIn(workerScope),
     );
-    return raw;
+    return watch;
   });
 
   const publishEvent =
@@ -4141,14 +4152,20 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       // would cut waits for that, so a startup prompt can still be answered.
       if (!input.reply) {
         const overlong = exceedsCanonicalLine(input.data);
-        const raw =
-          firstInputs.get(process) ??
-          (canonicalLineBytes === undefined
-            ? true
-            : yield* watchRawInput(session, process, overlong));
-        firstInputs.set(process, raw);
-        if (overlong && raw !== true) {
-          const ready = yield* Deferred.await(raw);
+        const known = firstInputs.get(process);
+        const watch =
+          canonicalLineBytes === undefined || known === true || (known === false && !overlong)
+            ? undefined
+            : typeof known === "object"
+              ? known
+              : yield* watchRawInput(session, process);
+        if (overlong && watch) {
+          // Each long line gets the full wait, even when it joins a watch near its deadline.
+          watch.deadline = Math.max(
+            watch.deadline,
+            clock.currentTimeMillisUnsafe() + rawInputWaitMillis,
+          );
+          const ready = yield* Deferred.await(watch.ready);
           if (session.process !== process || session.status !== "running") {
             return yield* new TerminalNotRunningError({ threadId: input.threadId, terminalId });
           }
