@@ -430,24 +430,22 @@ export function WorkflowRunFeed({
   const questionName = focus?.startsWith("question:")
     ? focus.slice("question:".length)
     : askBeat?.name;
-  const asking = questionName !== undefined;
-  const question = asking
-    ? node.questions.find((question) => question.name === questionName)
-    : undefined;
-  // The question and its step arrive separately. The step can still say running after an answer.
-  const askedAt = question === undefined ? askBeat?.startMs : Date.parse(question.askedAt);
-  // History is in start order, including steps that started in the same millisecond.
-  const askIndex = steps?.findIndex((step) => step.name === questionName) ?? -1;
+  const question =
+    questionName !== undefined
+      ? node.questions.find((question) => question.name === questionName)
+      : undefined;
+  const asking = question !== undefined;
   const stepsBefore = new Set(
-    askedAt === undefined
+    question === undefined
       ? []
       : (steps ?? [])
           .filter(
-            (step, index) =>
+            (step) =>
               step.status !== "running" &&
               step.endedAt !== null &&
-              Date.parse(step.endedAt) <= askedAt &&
-              (index < askIndex || Date.parse(step.startedAt) < askedAt),
+              (step.endedSequence !== undefined && question.openedSequence !== undefined
+                ? step.endedSequence < question.openedSequence
+                : Date.parse(step.endedAt) < Date.parse(question.askedAt)),
           )
           .map((step) => step.name),
   );
@@ -476,7 +474,9 @@ export function WorkflowRunFeed({
       : quickBefore?.kind === "quick"
         ? `quick:${quickBefore.steps[0]?.name}`
         : null
-    : focus;
+    : askBeat === undefined
+      ? focus
+      : null;
   const shownBeat = beats.find((beat) => `step:${beat.name}` === shown);
   const shownQuick = (feed ?? []).find(
     (row) => row.kind === "quick" && `quick:${row.steps[0]?.name}` === shown,
@@ -649,7 +649,7 @@ export function WorkflowRunFeed({
                   </div>
                 ) : shownQuickSteps !== undefined ? (
                   <WorkflowQuickStepsCard steps={shownQuickSteps} />
-                ) : asking ? null : focus === "pause" ? (
+                ) : asking || askBeat !== undefined ? null : focus === "pause" ? (
                   pause(null, run.pauses, run.detail)
                 ) : focus === "end" ? (
                   <FeedCard tone={run.status === "completed" ? "done" : "plain"}>

@@ -95,6 +95,7 @@ export interface StepRow {
   readonly said: string | null;
   readonly started_at: string;
   readonly ended_at: string | null;
+  readonly ended_sequence: number | bigint | null;
   /** For a step queued for a place, how many asked for one in its pool before it. */
   readonly ahead: number | bigint | null;
 }
@@ -107,6 +108,7 @@ export interface WaitRow {
   readonly watch_json: string | null;
   readonly deadline: string | null;
   readonly opened_at: string;
+  readonly opened_sequence: number | bigint | null;
   /** What it was woken with, once it has been. */
   readonly woke_json: string | null;
 }
@@ -512,7 +514,15 @@ export const make = Effect.gen(function* () {
   // healthy run, so a database that cannot take it is a defect of the process instead.
   const write = <A, E>(runId: string, effect: Effect.Effect<A, E>) =>
     effect.pipe(Effect.orDie, Effect.andThen(PubSub.publish(changes, runId)), Effect.asVoid);
-  const waitColumns = sql`run_id, name, token, schema_json, request_json, watch_json, deadline, opened_at, woke_json`;
+  // Allocate inside the same transaction as the event so this orders committed writes.
+  const nextHistorySequence = Effect.fnUntraced(function* (runId: string) {
+    const [run] = yield* sql<{ history_sequence: number | bigint }>`
+      UPDATE workflow_runs SET history_sequence = history_sequence + 1
+      WHERE run_id = ${runId} RETURNING history_sequence
+    `;
+    return run?.history_sequence ?? null;
+  });
+  const waitColumns = sql`run_id, name, token, schema_json, request_json, watch_json, deadline, opened_at, opened_sequence, woke_json`;
   const summaryColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, title, status, detail, result_json, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, started_at, updated_at, ended_at`;
 
   /**
@@ -952,7 +962,7 @@ export const make = Effect.gen(function* () {
         INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
         VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at})
         ON CONFLICT (run_id, name) DO UPDATE
-        SET status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL,
+        SET status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL, ended_sequence = NULL,
             started_at = excluded.started_at
         RETURNING attempts
       `.pipe(Effect.orDie);
@@ -964,37 +974,47 @@ export const make = Effect.gen(function* () {
       yield* write(
         runId,
         sql.withTransaction(
-          Effect.andThen(
-            sql`
+          Effect.gen(function* () {
+            const sequence = yield* nextHistorySequence(runId);
+            yield* sql`
               UPDATE workflow_steps
-              SET status = ${status}, detail = ${detail === null ? null : detailCut(detail)}, ended_at = ${at}
+              SET status = ${status}, detail = ${detail === null ? null : detailCut(detail)},
+                  ended_at = ${at}, ended_sequence = ${sequence}
               WHERE run_id = ${runId} AND name = ${name}
-            `,
+            `;
             // A step that finished is progress: the next pause is the first in a row again.
-            status === "completed"
-              ? // Not while paused: a step beside the one that failed is no progress past it.
-                sql`
-                  UPDATE workflow_runs SET pauses = 0
-                  WHERE run_id = ${runId} AND ended_at IS NULL AND status != 'paused'
-                `
-              : Effect.void,
-          ),
+            if (status === "completed") {
+              // Not while paused: a step beside the one that failed is no progress past it.
+              yield* sql`
+                UPDATE workflow_runs SET pauses = 0
+                WHERE run_id = ${runId} AND ended_at IS NULL AND status != 'paused'
+              `;
+            }
+          }),
         ),
       );
     }),
     waitOpened: Effect.fn("WorkflowStore.waitOpened")(function* (wait) {
       const at = yield* now;
-      const opened = yield* sql`
-        INSERT INTO workflow_waits (
-          run_id, name, workflow, token, key, schema_json, request_json, watch_json, deadline,
-          opened_at
-        ) SELECT
-          ${wait.runId}, ${wait.name}, ${wait.workflow}, ${wait.token}, ${wait.key ?? null},
-          ${wait.schemaJson}, ${wait.requestJson}, ${wait.watchJson}, ${wait.deadline}, ${at}
-        FROM workflow_runs WHERE run_id = ${wait.runId} AND ended_at IS NULL
-        ON CONFLICT (run_id, name) DO NOTHING
-        RETURNING name
-      `.pipe(Effect.orDie);
+      const opened = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const sequence =
+              wait.requestJson === null ? null : yield* nextHistorySequence(wait.runId);
+            return yield* sql`
+              INSERT INTO workflow_waits (
+                run_id, name, workflow, token, key, schema_json, request_json, watch_json, deadline,
+                opened_at, opened_sequence
+              ) SELECT
+                ${wait.runId}, ${wait.name}, ${wait.workflow}, ${wait.token}, ${wait.key ?? null},
+                ${wait.schemaJson}, ${wait.requestJson}, ${wait.watchJson}, ${wait.deadline}, ${at}, ${sequence}
+              FROM workflow_runs WHERE run_id = ${wait.runId} AND ended_at IS NULL
+              ON CONFLICT (run_id, name) DO NOTHING
+              RETURNING name
+            `;
+          }),
+        )
+        .pipe(Effect.orDie);
       if (opened.length === 0) return;
       yield* PubSub.publish(changes, wait.runId);
       if (wait.requestJson === null) return;
@@ -1638,6 +1658,7 @@ export const make = Effect.gen(function* () {
                CASE WHEN back.seq IS NULL THEN s.status ELSE 'running' END AS status,
                s.attempts, s.detail, s.thread_id, s.environment_id, s.result_json, s.said,
                s.started_at, CASE WHEN back.seq IS NULL THEN s.ended_at END AS ended_at,
+               CASE WHEN back.seq IS NULL THEN s.ended_sequence END AS ended_sequence,
                CASE WHEN s.kind = 'queue' AND (s.status = 'running' OR back.seq IS NOT NULL) THEN (
                  SELECT COUNT(*) FROM workflow_pool_places me
                  JOIN workflow_pool_places other

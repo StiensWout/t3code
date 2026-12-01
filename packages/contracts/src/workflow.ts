@@ -77,6 +77,8 @@ export const WorkflowStep = Schema.Struct({
   ahead: Schema.optional(Schema.Number),
   startedAt: Schema.String,
   endedAt: Schema.NullOr(Schema.String),
+  /** Position of the completion in the run's history, when recorded. */
+  endedSequence: Schema.optional(Schema.Number),
 });
 export type WorkflowStep = typeof WorkflowStep.Type;
 
@@ -89,6 +91,8 @@ export const WorkflowQuestion = Schema.Struct({
   /** The kind of question its workflow declared for it. Absent for a question asked without one. */
   kind: Schema.optional(Schema.String),
   askedAt: Schema.String,
+  /** Position of the question opening in the same history as step completions. */
+  openedSequence: Schema.optional(Schema.Number),
   /** The run's latest agent thread, for talking it through before answering. */
   thread: Schema.NullOr(
     Schema.Struct({ threadId: Schema.String, environmentId: Schema.NullOr(Schema.String) }),

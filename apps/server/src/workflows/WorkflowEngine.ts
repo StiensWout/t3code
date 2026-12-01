@@ -895,6 +895,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             request,
             ...(typeof kind === "string" ? { kind } : {}),
             askedAt: wait.opened_at,
+            ...(wait.opened_sequence === null
+              ? {}
+              : { openedSequence: Number(wait.opened_sequence) }),
             thread,
           };
         }),
@@ -1371,6 +1374,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           ...(step.ahead === null ? {} : { ahead: Number(step.ahead) }),
           startedAt: step.started_at,
           endedAt: step.ended_at,
+          ...(step.ended_sequence === null ? {} : { endedSequence: Number(step.ended_sequence) }),
         })),
       };
     }),

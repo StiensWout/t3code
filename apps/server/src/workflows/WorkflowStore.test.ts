@@ -19,6 +19,7 @@ import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunT
 import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
 import WorkflowPoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
 import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowRunSubject.ts";
+import WorkflowHistoryOrderMigration from "../persistence/Migrations/123_WorkflowHistoryOrder.ts";
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -46,6 +47,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowPoolsMigration),
         Effect.andThen(WorkflowRunSubjectMigration),
         Effect.andThen(WorkflowOpenedRunReceiptsMigration),
+        Effect.andThen(WorkflowHistoryOrderMigration),
       ),
     );
     return yield* Effect.provide(
@@ -122,6 +124,51 @@ it.effect("a run still waits while one of the things it started side by side is 
         yield* store.runUnpaused("r1", { pauses: 1, updatedAt: paused?.updated_at ?? "" }),
       );
       assert.equal((yield* store.run("r1"))?.status, "paused");
+    }),
+  ),
+);
+
+it.effect("orders step completions around a question that opens at the same time", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      yield* store.runStarted({
+        runId: "release",
+        workflow: "release",
+        version: 1,
+        engineTag: "release@1",
+        idempotencyKey: "one",
+        input: {},
+      });
+      yield* store.stepStarted("release", "lint", "step");
+      yield* store.stepStarted("release", "build", "step");
+      yield* store.stepEnded("release", "lint", "completed", null);
+      yield* store.waitOpened({
+        runId: "release",
+        name: "approve",
+        workflow: "release",
+        key: undefined,
+        token: "approve",
+        schemaJson: "{}",
+        requestJson: '{"title":"Approve?"}',
+        watchJson: null,
+        deadline: null,
+      });
+      yield* store.stepEnded("release", "build", "completed", null);
+
+      const [question] = yield* store.requests;
+      const steps = yield* store.steps("release");
+      assert.isDefined(question);
+      assert.deepStrictEqual(
+        steps.map((step) => step.ended_at),
+        [question!.opened_at, question!.opened_at],
+      );
+      assert.deepStrictEqual(
+        steps
+          .filter((step) => Number(step.ended_sequence) < Number(question!.opened_sequence))
+          .map((step) => step.name),
+        ["lint"],
+      );
     }),
   ),
 );

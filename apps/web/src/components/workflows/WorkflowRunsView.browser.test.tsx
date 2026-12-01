@@ -917,13 +917,12 @@ describe("WorkflowRunsView", () => {
     await using screen = await render(page("ship"));
 
     const context = screen.getByRole("region", { name: "What happened" });
-    await expect.element(context).toHaveTextContent("Lint passed");
-    await expect.element(context).not.toHaveTextContent("Build passed");
+    await expect.element(context).toMatchTextContent(/Lint passed/);
+    await expect.element(context).not.toMatchTextContent(/Build passed/);
 
     state.snapshot = { ...state.snapshot, questions: [] };
     await screen.rerender(page("ship"));
-    await expect.element(context).toHaveTextContent("approve");
-    await expect.element(context).not.toHaveTextContent("Lint passed");
+    await expect.element(context).toBeEmptyDOMElement();
   });
 
   it("narrows to a kind picked from the counts, and shows the question above the steps", async () => {
