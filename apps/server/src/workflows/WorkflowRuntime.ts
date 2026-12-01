@@ -567,8 +567,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   if (!(yield* Deferred.isDone(ready))) yield* boot([]);
 
   // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
-  // A watch that fails ends; `watchDirectoryPath` opens it again, and its first event rescans
-  // for edits made while nothing was watching.
+  // Rescan when the watch opens or fails. The folder can disappear after the initial scan,
+  // leaving no watch events and nothing to reopen until the folder returns.
   const watchFolder = Stream.unwrap(
     Effect.gen(function* () {
       const watching = yield* Deferred.make<void>();
@@ -583,7 +583,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     Stream.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
         ? Stream.empty
-        : Stream.fromEffectDrain(
+        : Stream.fromEffect(
             Effect.logWarning(
               "Workflow definitions are not watched for changes",
               Cause.pretty(cause),
