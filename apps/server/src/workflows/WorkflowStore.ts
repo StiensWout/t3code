@@ -73,6 +73,7 @@ export interface RunRow extends RunSummaryRow {
   readonly input_json: string | null;
 }
 const CANCEL_STOP_PASS = "engine/cancel-stop-pass";
+const CANCEL_FAILED_TURNS = "engine/cancel-failed-turns";
 
 interface RunningThread {
   readonly name: string;
@@ -514,9 +515,14 @@ export const make = Effect.gen(function* () {
     effect.pipe(Effect.orDie, Effect.andThen(PubSub.publish(changes, runId)), Effect.asVoid);
   const waitColumns = sql`run_id, name, token, schema_json, request_json, watch_json, deadline, opened_at, woke_json`;
   const summaryColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, title, status, detail, result_json, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, started_at, updated_at, ended_at`;
-  // A step can fail before the agent's turn ends. For those rows only address the exact turn.
+  // A step can fail before the agent's turn ends. Address only that turn, and only for
+  // cancellations that recorded this stop pass, so a sweep does not revisit old cancellations.
   const failedAgentTurn = sql`status = 'failed' AND kind = 'agent'
-    AND thread_id IS NOT NULL AND turn_id IS NOT NULL`;
+    AND thread_id != '' AND turn_id != ''
+    AND EXISTS (
+      SELECT 1 FROM workflow_marks
+      WHERE run_id = workflow_steps.run_id AND name = ${CANCEL_FAILED_TURNS}
+    )`;
   const needsCancellation = sql`(status = 'running' OR (${failedAgentTurn}))`;
 
   /**
@@ -899,6 +905,12 @@ export const make = Effect.gen(function* () {
             `;
             if (rows.length > 0) {
               yield* sql`DELETE FROM workflow_pool_places WHERE run_id = ${runId}`;
+              if (status === "cancelled") {
+                yield* sql`
+                  INSERT INTO workflow_marks (run_id, name, count)
+                  VALUES (${runId}, ${CANCEL_FAILED_TURNS}, 1)
+                `;
+              }
             }
             return { ended: rows.length > 0, closed };
           }),
@@ -1133,7 +1145,7 @@ export const make = Effect.gen(function* () {
         WHERE ended_at IS NOT NULL AND ended_at < ${before} AND engine_pruned_at IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM workflow_steps
-            WHERE run_id = r.run_id AND (status = 'running' OR (r.status = 'cancelled' AND ${failedAgentTurn}))
+            WHERE run_id = r.run_id AND ${needsCancellation}
           )
         ORDER BY ended_at LIMIT ${limit}
       `.pipe(Effect.orDie);
