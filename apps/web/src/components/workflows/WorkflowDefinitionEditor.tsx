@@ -165,7 +165,6 @@ function Surface({
     setShown(fileOf(path, source, revision));
     setEdited(null);
     setStaleAt(null);
-    setSaveMarkerSource(null);
     if (written) setProblems([]);
   };
   const adopt = () => {
