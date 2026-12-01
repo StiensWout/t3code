@@ -1,3 +1,8 @@
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as WorkflowAgentLinks from "../workflows/WorkflowAgentLinks.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -15,7 +20,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { vi } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
   CheckpointId,
@@ -27,6 +32,7 @@ import {
   IssueTrackerKind,
   MessageId,
   NodeId,
+  OrchestratorMcpThreadInterruptInput,
   RuntimeRequestId,
   TurnItemId,
   type ModelSelection,
@@ -60,6 +66,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -116,6 +123,8 @@ import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+
+const decodeThreadInterrupt = Schema.decodeUnknownEffect(OrchestratorMcpThreadInterruptInput);
 
 const layerPlatformTest = Layer.mergeAll(
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
@@ -12570,8 +12579,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
 it.layer(
   Layer.fresh(Layer.mergeAll(layerSharedApplicationDataPlaneTest, ThreadCommandExecutor.layer)),
 )("workflow restart deadlines", (it) => {
-  it.effect.each(["pending", "published", "failed before retry", "retry settled"] as const)(
-    "enforces a local workflow deadline when the restart is %s",
+  const workflowAgentRestartCases = [
+    "pending",
+    "published",
+    "failed before retry",
+    "retry settled",
+    "linked cancellation after publication",
+  ] as const;
+  it.effect.each(workflowAgentRestartCases)(
+    "honors the agent step deadline or cancels the linked turn when recovery is %s",
     (restart) =>
       Effect.gen(function* () {
         const projects = yield* ProjectService.ProjectService;
@@ -12652,6 +12668,68 @@ it.layer(
           yield* publish;
           const continuation = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
           assert.equal(continuation.status, "starting");
+        }
+
+        if (restart === "linked cancellation after publication") {
+          yield* publish;
+          const continuation = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
+          assert.equal(continuation.status, "starting");
+          const environmentId = EnvironmentId.make("workflow-peer");
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.provide(
+              OrchestratorMcpService.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    NodeCrypto.layer,
+                    ServerSettings.layerTest(),
+                    Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+                    Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+                    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+                    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+                    Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+                    Layer.mock(SecretRequests.SecretRequests)({}),
+                    Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+                  ),
+                ),
+              ),
+            ),
+          );
+          // Run the peer's interrupt service in process, with real thread state on the peer.
+          const peer = PeerMcpClient.PeerMcpClient.of({
+            call: ({ tool, arguments: args, success }) =>
+              Effect.gen(function* () {
+                assert.include(["t3_thread_interrupt", "t3_thread_interrupt_recovery"], tool);
+                const input = {
+                  ...(yield* decodeThreadInterrupt(args).pipe(Effect.orDie)),
+                  followRestart: tool === "t3_thread_interrupt_recovery",
+                };
+                const reply = yield* mcp.interruptThread(
+                  {
+                    environmentId,
+                    requestNamespace: "client:workflow-origin",
+                    thread: undefined,
+                    client: {
+                      sessionId: "workflow-origin",
+                      label: "Workflow host",
+                      access: "full-access",
+                    },
+                    capabilities: new Set(["orchestration"]),
+                    issuedAt: 1,
+                  },
+                  input,
+                );
+                return yield* Schema.decodeEffect(success)(reply).pipe(Effect.orDie);
+              }),
+          });
+          const agents = yield* WorkflowAgentLinks.make.pipe(
+            Effect.provideService(PeerMcpClient.PeerMcpClient, peer),
+            Effect.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+          );
+
+          yield* agents.interrupt(threadId, environmentId, source.id, { once: true });
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          expect(after.runs.find((run) => run.id === continuation.id)?.status).toBe("interrupted");
+          return;
         }
 
         const settle = Effect.gen(function* () {
