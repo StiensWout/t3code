@@ -14,6 +14,7 @@ type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 // Max and Ultra sit above the bar scale. Default leaves the level to the agent.
 const NAMED_LEVELS = new Set(["ultracode", "max", "default", "ultra"]);
 const OFF_LEVELS = new Set(["off", "none"]);
+const RISING_LEVELS = ["off", "none", "minimal", "low", "medium", "high", "xhigh"];
 // More bars than this no longer fit the glyph's height in whole pixels.
 const MAX_BARS = 7;
 
@@ -25,8 +26,11 @@ export function resolveEffortGlyph(descriptor: SelectDescriptor, current: string
   const special = new Set([...(descriptor.promptInjectedValues ?? []), ...NAMED_LEVELS]);
   const listed = descriptor.options.filter((option) => !special.has(option.id));
   if (listed.length < 2 || listed.length > MAX_BARS || current === null) return null;
-  // ACP agents may list levels high to low; an off level last marks that order.
-  const levels = OFF_LEVELS.has(listed.at(-1)!.id) ? listed.toReversed() : listed;
+  // ACP agents may list levels high to low; an off level last or falling known names mark it.
+  const first = RISING_LEVELS.indexOf(listed[0]!.id);
+  const last = RISING_LEVELS.indexOf(listed.at(-1)!.id);
+  const descending = OFF_LEVELS.has(listed.at(-1)!.id) || (last >= 0 && last < first);
+  const levels = descending ? listed.toReversed() : listed;
   const startsAtOff = OFF_LEVELS.has(levels[0]!.id);
   const count = startsAtOff ? levels.length - 1 : levels.length;
   if (special.has(current)) {
