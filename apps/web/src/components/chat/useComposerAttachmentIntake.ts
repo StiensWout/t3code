@@ -170,7 +170,15 @@ export function useComposerAttachmentIntake(input: {
     // the capacity error before the replacement path could run.
     const reattachMarkers = composerFilesRef.current.filter(composerFileNeedsReattach);
     const replacedReattachMarkerIds = new Set<string>();
-    const acceptedImages: File[] = [];
+    // The store drops a repeated image only after compressing it, so a likely repeat prepares
+    // without a tile instead of flashing one, and leaves its slot to the next file. Only the
+    // store decides it is a duplicate.
+    const imageSourceKeys = new Set(
+      [...composerImagesRef.current, ...getPreparingComposerImages(attachmentTargetKey)].map(
+        (image) => composerImageSourceKey(image.file),
+      ),
+    );
+    const acceptedImages: { file: File; hidden: boolean }[] = [];
     const acceptedFiles: ComposerFileAttachment[] = [];
     let error: string | null = null;
     for (const file of files) {
@@ -192,7 +200,15 @@ export function useComposerAttachmentIntake(input: {
       if (matchingReattachMarker) {
         replacedReattachMarkerIds.add(matchingReattachMarker.id);
       }
-      if (!matchingReattachMarker && reservedCount >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+      const imageFile =
+        attachmentKind === "image" ? normalizeComposerImageFileMimeType(file) : undefined;
+      const likelyRepeat =
+        imageFile !== undefined && imageSourceKeys.has(composerImageSourceKey(imageFile));
+      if (
+        !matchingReattachMarker &&
+        !likelyRepeat &&
+        reservedCount >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS
+      ) {
         error = m(
           msg("You can attach up to {max} files per message.", {
             max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -209,8 +225,9 @@ export function useComposerAttachmentIntake(input: {
         );
         continue;
       }
-      if (attachmentKind === "image") {
-        acceptedImages.push(normalizeComposerImageFileMimeType(file));
+      if (imageFile) {
+        imageSourceKeys.add(composerImageSourceKey(imageFile));
+        acceptedImages.push({ file: imageFile, hidden: likelyRepeat });
       } else {
         if (fileStagingLimit === null) {
           error = m(msg("This server does not support file attachments."));
@@ -238,7 +255,7 @@ export function useComposerAttachmentIntake(input: {
           ...(options?.source ? { source: options.source } : {}),
         });
       }
-      if (!matchingReattachMarker) {
+      if (!matchingReattachMarker && !likelyRepeat) {
         reservedCount += 1;
       }
     }
@@ -273,21 +290,14 @@ export function useComposerAttachmentIntake(input: {
     }
     if (acceptedImages.length === 0) return { inserted: insertedAny, staged: stagedCount };
 
-    // The store drops a repeated image only after compressing it, so a likely repeat prepares
-    // without a tile instead of flashing one. Only the store decides it is a duplicate.
-    const imageSourceKeys = new Set(
-      [...composerImagesRef.current, ...getPreparingComposerImages(attachmentTargetKey)].map(
-        (image) => composerImageSourceKey(image.file),
-      ),
-    );
     // The draft image reuses its placeholder's id and thumbnail so the strip tile stays exactly
     // as it is when the compressed file replaces it.
-    const preparingImages = acceptedImages.map((file) => {
-      const sourceKey = composerImageSourceKey(file);
-      const hidden = imageSourceKeys.has(sourceKey);
-      imageSourceKeys.add(sourceKey);
-      return { id: randomUUID(), name: file.name || "image", file, hidden };
-    });
+    const preparingImages = acceptedImages.map(({ file, hidden }) => ({
+      id: randomUUID(),
+      name: file.name || "image",
+      file,
+      hidden,
+    }));
     addPreparingComposerImages(attachmentTargetKey, preparingImages);
     if (questionAttachmentTarget)
       changeQuestionAttachmentPreparation(questionAttachmentTarget, acceptedImages.length);
