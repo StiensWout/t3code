@@ -424,43 +424,72 @@ export function WorkflowRunFeed({
           ? gt("Skipped", { $context: "how a workflow run ended" })
           : gt("Cancelled", { $context: "how a workflow run ended" });
   // While a question waits, the panel shows what led up to it.
-  const asking =
-    focus !== null &&
-    (focus.startsWith("question:") ||
-      beats.some(
-        (beat) =>
-          `step:${beat.name}` === focus &&
-          // Answered, its question is gone a moment before the step itself says it is done.
-          (questionOf(beat) !== null || (beat.kind === "ask" && beat.status === "running")),
-      ));
+  const askBeat = beats.find(
+    (beat) => `step:${beat.name}` === focus && beat.kind === "ask" && beat.status === "running",
+  );
+  const questionName = focus?.startsWith("question:")
+    ? focus.slice("question:".length)
+    : askBeat?.name;
+  const asking = questionName !== undefined;
+  const question = asking
+    ? node.questions.find((question) => question.name === questionName)
+    : undefined;
+  // The question and its step arrive separately. The step can still say running after an answer.
+  const askedAt = question === undefined ? askBeat?.startMs : Date.parse(question.askedAt);
+  const stepsBefore =
+    askedAt === undefined || steps === undefined
+      ? new Set<string>()
+      : (() => {
+          // History is in start order, including steps that started in the same millisecond.
+          const askIndex = steps.findIndex((step) => step.name === questionName);
+          return new Set(
+            steps
+              .filter(
+                (step, index) =>
+                  step.status !== "running" &&
+                  step.endedAt !== null &&
+                  Date.parse(step.endedAt) <= askedAt &&
+                  (index < askIndex || Date.parse(step.startedAt) < askedAt),
+              )
+              .map((step) => step.name),
+          );
+        })();
+  const beatsBefore = beats.filter((beat) => stepsBefore.has(beat.name));
   // The latest agent's reply is what a person weighs before answering; failing that, the last
   // step that left something behind. A sleep or a wait has nothing to say.
-  const before = asking
-    ? (latest(beats.filter((beat) => beat.kind === "agent" && beat.status !== "running")) ??
-      beats.findLast(
-        (beat) =>
-          beat.status !== "running" &&
-          beat.kind !== "ask" &&
-          beat.kind !== "sleep" &&
-          beat.kind !== "wait" &&
-          beat.kind !== "queue",
-      ) ??
-      null)
-    : null;
+  const before =
+    latest(beatsBefore.filter((beat) => beat.kind === "agent")) ??
+    beatsBefore.findLast(
+      (beat) =>
+        beat.kind !== "ask" &&
+        beat.kind !== "sleep" &&
+        beat.kind !== "wait" &&
+        beat.kind !== "queue",
+    );
   // Steps too quick to stand alone are still what led up to it when nothing else did.
   const quickBefore =
-    asking && before === null ? (feed ?? []).findLast((row) => row.kind === "quick") : undefined;
+    asking && before === undefined
+      ? feed?.findLast(
+          (row) => row.kind === "quick" && row.steps.some((step) => stepsBefore.has(step.name)),
+        )
+      : undefined;
   const shown = asking
-    ? before !== null
+    ? before !== undefined
       ? `step:${before.name}`
       : quickBefore?.kind === "quick"
         ? `quick:${quickBefore.steps[0]?.name}`
         : null
     : focus;
   const shownBeat = beats.find((beat) => `step:${beat.name}` === shown);
-  const shownQuick = (feed ?? []).find(
-    (row) => row.kind === "quick" && `quick:${row.steps[0]?.name}` === shown,
-  );
+  const shownQuick = asking
+    ? quickBefore
+    : feed?.find((row) => row.kind === "quick" && `quick:${row.steps[0]?.name}` === shown);
+  const shownQuickSteps =
+    shownQuick?.kind === "quick"
+      ? asking
+        ? shownQuick.steps.filter((step) => stepsBefore.has(step.name))
+        : shownQuick.steps
+      : undefined;
 
   return (
     <AnswerDrafts.Provider value={answerDrafts}>
@@ -621,8 +650,8 @@ export function WorkflowRunFeed({
                       );
                     })()}
                   </div>
-                ) : shownQuick !== undefined && shownQuick.kind === "quick" ? (
-                  <WorkflowQuickStepsCard row={shownQuick} />
+                ) : shownQuickSteps !== undefined ? (
+                  <WorkflowQuickStepsCard steps={shownQuickSteps} />
                 ) : asking ? null : focus === "pause" ? (
                   pause(null, run.pauses, run.detail)
                 ) : focus === "end" ? (
@@ -1475,12 +1504,12 @@ function Note({
   );
 }
 
-function WorkflowQuickStepsCard({ row }: { readonly row: WorkflowQuickSteps }) {
+function WorkflowQuickStepsCard({ steps }: { readonly steps: WorkflowQuickSteps["steps"] }) {
   const gt = useGT();
   return (
     <FeedCard label={gt("Quick steps")}>
       <ul className="space-y-1.5 text-sm">
-        {row.steps.map((step) => (
+        {steps.map((step) => (
           <li key={step.name} className="break-words">
             <span className="font-semibold">{step.name}</span>
             <ResultLines lines={workflowResultLines(step.result)} />
