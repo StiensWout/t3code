@@ -3997,7 +3997,9 @@ const make = Effect.gen(function* () {
             operation: "thread-interrupt",
           }),
           threadId: input.threadId,
-          ...(input.runId === undefined ? {} : { runId: input.runId }),
+          ...(input.runId === undefined
+            ? {}
+            : { runId: input.runId, followRestart: input.followRestart === true }),
           reason: agentStopReason(input.reason),
         })
         .pipe(

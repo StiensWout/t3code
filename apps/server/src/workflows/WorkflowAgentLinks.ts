@@ -345,7 +345,7 @@ export const make = Effect.gen(function* () {
     const tool = "t3_thread_interrupt";
     const request = callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
       threadId,
-      ...(runId === undefined ? {} : { runId }),
+      ...(runId === undefined ? {} : { runId, followRestart: true }),
       reason: "Its workflow run was cancelled",
     });
     return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
