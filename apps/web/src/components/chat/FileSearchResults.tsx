@@ -138,6 +138,7 @@ export function FileSearchResults(props: {
                   <div key={`${result.line}:${result.column ?? ""}`} className="contents">
                     <span className="text-right text-muted-foreground/45 tabular-nums select-none">
                       {result.line}
+                      {result.column === undefined ? null : `:${result.column}`}
                     </span>
                     <span className="line-clamp-3 break-words whitespace-pre-wrap text-muted-foreground">
                       <MatchedLine text={result.preview?.trim() ?? ""} matchers={matchers} />
