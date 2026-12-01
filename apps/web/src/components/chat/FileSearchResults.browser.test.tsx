@@ -8,6 +8,27 @@ function marks(container: Element) {
 }
 
 describe("FileSearchResults", () => {
+  it("shows the distinct columns of diagnostics on the same line", async () => {
+    await using screen = await render(
+      <FileSearchResults
+        pattern={undefined}
+        workspaceRoot={undefined}
+        results={[
+          { fileName: "src/app.ts", line: 12, column: 5, preview: "Cannot find name 'first'." },
+          { fileName: "src/app.ts", line: 12, column: 20, preview: "Cannot find name 'second'." },
+        ]}
+      />,
+    );
+
+    expect(screen.container.textContent).toContain("12:5");
+    expect(screen.container.textContent).toContain("12:20");
+    const rows = Array.from(screen.container.querySelectorAll(".grid > div"));
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "12:5Cannot find name 'first'.",
+      "12:20Cannot find name 'second'.",
+    ]);
+  });
+
   it("groups matches by file and highlights the pattern", async () => {
     await using screen = await render(
       <FileSearchResults
