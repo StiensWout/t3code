@@ -416,11 +416,9 @@ export function WorkflowRunFeed({
     if (question != null) {
       setPicked(null);
       const card = questionCards.current.get(question.name);
-      const answer = card?.querySelector<HTMLButtonElement>("[data-workflow-answer]");
-      const scrollTarget = answer ?? card;
-      const focusTarget = answer?.disabled ? card : scrollTarget;
-      scrollTarget?.scrollIntoView({ block: "nearest" });
-      focusTarget?.focus({ preventScroll: true });
+      card?.scrollIntoView({ block: "nearest" });
+      card?.querySelector("[data-workflow-answer]")?.scrollIntoView({ block: "nearest" });
+      card?.focus({ preventScroll: true });
       return;
     }
     setPicked(key);
