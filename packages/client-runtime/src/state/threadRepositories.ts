@@ -632,7 +632,10 @@ export interface WorktreeRepositoryChoice {
   readonly relativePath?: string;
 }
 
-/** A project's tracked Git folders, in the project's order. */
+/**
+ * A project's tracked Git folders, in the project's order. One on another Windows drive is left
+ * out, as the server cannot lay it out beside the project folder.
+ */
 export function worktreeRepositoryChoices(input: {
   readonly folders: ReadonlyArray<Pick<WorkspaceFolder, "path" | "name" | "state">>;
   readonly projectRoot: string;
@@ -640,12 +643,12 @@ export function worktreeRepositoryChoices(input: {
   return input.folders.flatMap((folder) => {
     if (folder.state !== "git") return [];
     const relativePath = relativeFolderPath(input.projectRoot, folder.path);
+    if (relativePath === undefined) return [];
     return [
       {
         repositoryPath: folder.path,
         name: folder.name,
-        ...(relativePath === undefined ||
-        relativePath === "" ||
+        ...(relativePath === "" ||
         !isRelativePathInsideFolder(relativePath, input.projectRoot)
           ? {}
           : { relativePath }),
