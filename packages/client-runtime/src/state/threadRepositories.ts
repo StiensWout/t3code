@@ -648,8 +648,7 @@ export function worktreeRepositoryChoices(input: {
       {
         repositoryPath: folder.path,
         name: folder.name,
-        ...(relativePath === "" ||
-        !isRelativePathInsideFolder(relativePath, input.projectRoot)
+        ...(relativePath === "" || !isRelativePathInsideFolder(relativePath, input.projectRoot)
           ? {}
           : { relativePath }),
       },
