@@ -28,6 +28,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -198,6 +199,10 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
 });
 
 const CUT_TURN_SETTLED = "cut-turn-settled";
+
+// Synchronous setup runs after the restoring start releases the workspace lease,
+// so other threads sharing the checkout wait here before starting.
+const pendingWorktreeSetups = new Map<string, Deferred.Deferred<void>>();
 
 /**
  * The latest cancelled or interrupted turn when no adapter said whether it kept the request. Later
@@ -985,6 +990,15 @@ export const layer: Layer.Layer<
       const recreated = recreateResult.success ?? recreatedBeforeDispatch;
       if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
+        const setupKey = path.resolve(worktreePath);
+        const setupDone = Deferred.makeUnsafe<void>();
+        pendingWorktreeSetups.set(setupKey, setupDone);
+        const releaseSetup = Effect.sync(() => {
+          if (pendingWorktreeSetups.get(setupKey) === setupDone) {
+            pendingWorktreeSetups.delete(setupKey);
+          }
+          Deferred.doneUnsafe(setupDone, Effect.void);
+        });
         // Opening the setup terminal takes its own workspace lease.
         return {
           worktreeSetup: Effect.gen(function* () {
@@ -1006,7 +1020,7 @@ export const layer: Layer.Layer<
                   if (exitCode !== 0)
                     return yield* new WorktreeSetupScriptFailedError({ worktreePath, exitCode });
                 }
-              }),
+              }).pipe(Effect.ensuring(releaseSetup)),
             );
             if (setupResult._tag === "Failure") {
               yield* settleStartFailure({
@@ -2834,17 +2848,30 @@ export const layer: Layer.Layer<
             ),
             Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
           );
+          const worktreePath =
+            thread.worktreePath === null ? undefined : path.resolve(thread.worktreePath);
           const providerTurn = yield* cwd === undefined
             ? startSettled
             : withTurnStartReservation(
                 fileSystem,
                 path,
                 path.resolve(cwd),
-                thread.worktreePath === null
+                worktreePath === undefined
                   ? startSettled
-                  : withWorkspaceLease(path.resolve(thread.worktreePath), startSettled),
+                  : withWorkspaceLease(
+                      worktreePath,
+                      Effect.gen(function* () {
+                        const pendingSetup = pendingWorktreeSetups.get(worktreePath);
+                        if (pendingSetup !== undefined) return { pendingSetup };
+                        return yield* startSettled;
+                      }),
+                    ),
               );
-          if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
+          if (providerTurn !== undefined && "pendingSetup" in providerTurn) {
+            // The setup terminal takes this lease, so wait outside it.
+            yield* Deferred.await(providerTurn.pendingSetup);
+            yield* startWithWorkspaceLease(input);
+          } else if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;
           } else if (providerTurn !== undefined) {
             // Run execution owns finalization after the running write. A later
