@@ -40,13 +40,14 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
   const { runFork, refEpoch, fileRevisionsEpoch, toPullRequestError } = dependencies;
   interface HeldFileRevisions {
     readonly at: number;
-    readonly read: number;
     readonly asked: ReadonlySet<string>;
     readonly revisions: ReadonlyMap<string, string>;
   }
   const heldFileRevisions = new Map<string, HeldFileRevisions>();
   const refreshingFileRevisions = new Set<string>();
   let fileRevisionReads = 0;
+  // Outlives cache eviction so a read finishing after a later-started one cannot replace it.
+  const fileRevisionReadsInFlight = new Map<string, { pending: number; newest: number }>();
 
   // Epochs use remote spelling; canonicalize client refs before keying.
   const fileRevisionsKey = (project: SupportedProject, ref: PullRequestRef) =>
@@ -66,12 +67,15 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
   ) =>
     Effect.map(Clock.currentTimeMillis, (at) => {
       const held = heldFileRevisions.get(key);
-      // A read that started before the held one may describe an older head.
-      if (held !== undefined && held.read > read) return answer.revisions;
       const carried =
         held !== undefined && at - held.at <= Duration.toMillis(FILE_REVISIONS_STALE_WINDOW)
           ? held
           : null;
+      const inFlight = fileRevisionReadsInFlight.get(key);
+      // A read that started before an already recorded one may describe an older head.
+      if (inFlight !== undefined && inFlight.newest > read)
+        return new Map([...(carried?.revisions ?? []), ...answer.revisions]);
+      if (inFlight !== undefined) inFlight.newest = read;
       const revisions = new Map(carried?.revisions ?? []);
       const asked = new Set(carried?.asked ?? []);
       const learned = answer.complete === true ? [...answer.revisions.keys(), ...paths] : paths;
@@ -98,7 +102,7 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
       const stamped = [...revisions.keys()].every((path) => answer.revisions.has(path))
         ? at
         : (carried?.at ?? at);
-      heldFileRevisions.set(key, { at: stamped, read, asked, revisions });
+      heldFileRevisions.set(key, { at: stamped, asked, revisions });
       return revisions;
     });
 
@@ -125,15 +129,29 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
     const fetch = Effect.suspend(() => {
       const key = fileRevisionsKey(project, ref);
       const started = (fileRevisionReads += 1);
-      return read({
-        cwd: project.project.workspaceRoot,
-        repository: project.repository,
-        host: project.host,
-        number: ref.number,
-        paths,
-      }).pipe(
-        Effect.mapError(toPullRequestError(operation)),
-        Effect.flatMap((answer) => recordFileRevisions(key, paths, answer, started)),
+      return Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const inFlight = fileRevisionReadsInFlight.get(key) ?? { pending: 0, newest: 0 };
+          fileRevisionReadsInFlight.set(key, inFlight);
+          inFlight.pending += 1;
+          return inFlight;
+        }),
+        () =>
+          read({
+            cwd: project.project.workspaceRoot,
+            repository: project.repository,
+            host: project.host,
+            number: ref.number,
+            paths,
+          }).pipe(
+            Effect.mapError(toPullRequestError(operation)),
+            Effect.flatMap((answer) => recordFileRevisions(key, paths, answer, started)),
+          ),
+        (inFlight) =>
+          Effect.sync(() => {
+            inFlight.pending -= 1;
+            if (inFlight.pending === 0) fileRevisionReadsInFlight.delete(key);
+          }),
       );
     });
     return Effect.flatMap(Clock.currentTimeMillis, (now) => {
