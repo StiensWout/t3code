@@ -528,6 +528,43 @@ describe("worktree repository selection", () => {
       needsChoice: false,
       strategyRepositories: [],
     });
+    const windowsFolders = [
+      ...Array.from({ length: 8 }, (_, index) => ({
+        path: `C:\\work\\wrapper\\repo-${index}`,
+        name: `repo-${index}`,
+        state: "git" as const,
+      })),
+      { path: "D:\\shared", name: "shared", state: "git" as const },
+    ];
+    const windowsChoices = worktreeRepositoryChoices({
+      folders: windowsFolders,
+      projectRoot: "C:\\work\\wrapper",
+    });
+    const all = resolveWorktreeRepositorySelection({
+      choices: windowsChoices,
+      chosen: windowsChoices.map((choice) => choice.repositoryPath),
+    });
+    expect(all.selected).not.toContain("D:\\shared");
+    const onC = windowsFolders.slice(0, 8).map(({ path }) => path);
+    expect(all.strategyRepositories).toEqual(onC.map((path) => ({ path })));
+    expect(
+      resolveWorktreeRepositorySelection({ choices: windowsChoices, chosen: undefined }),
+    ).toMatchObject({ selected: onC, strategyRepositories: undefined });
+    const otherShare = worktreeRepositoryChoices({
+      folders: [{ path: "\\\\nas2\\shared", name: "shared", state: "git" }],
+      projectRoot: "\\\\nas\\work",
+    });
+    expect(otherShare).toEqual([]);
+    const loading = resolveWorktreeRepositorySelection({
+      choices: null,
+      chosen: ["D:\\shared"],
+      projectRoot: "C:\\work\\wrapper",
+    });
+    expect(loading.strategyRepositories).toEqual([]);
+    // Like the server, only repositories that fit the folder count toward the default limit.
+    expect(
+      resolveWorktreeRepositorySelection({ choices: windowsChoices, chosen: undefined }),
+    ).toMatchObject({ label: "All repositories", needsChoice: false });
   });
 
   it("takes none by default above the server's limit and asks for a choice", () => {
