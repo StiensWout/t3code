@@ -990,16 +990,8 @@ export const layer: Layer.Layer<
       const recreated = recreateResult.success ?? recreatedBeforeDispatch;
       if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
-        const setupKey = path.resolve(worktreePath);
-        const setupDone = Deferred.makeUnsafe<void>();
-        pendingWorktreeSetups.set(setupKey, setupDone);
-        const releaseSetup = Effect.sync(() => {
-          if (pendingWorktreeSetups.get(setupKey) === setupDone) {
-            pendingWorktreeSetups.delete(setupKey);
-          }
-          Deferred.doneUnsafe(setupDone, Effect.void);
-        });
-        // Opening the setup terminal takes its own workspace lease.
+        // Opening the setup terminal takes its own workspace lease. Succeeds with
+        // whether the run should start once setup is done.
         return {
           worktreeSetup: Effect.gen(function* () {
             const setupResult = yield* Effect.result(
@@ -1020,7 +1012,7 @@ export const layer: Layer.Layer<
                   if (exitCode !== 0)
                     return yield* new WorktreeSetupScriptFailedError({ worktreePath, exitCode });
                 }
-              }).pipe(Effect.ensuring(releaseSetup)),
+              }),
             );
             if (setupResult._tag === "Failure") {
               yield* settleStartFailure({
@@ -1029,9 +1021,9 @@ export const layer: Layer.Layer<
                 error: setupResult.failure,
                 message: setupResult.failure.message,
               });
-              return;
+              return false;
             }
-            yield* startWithWorkspaceLease(input);
+            return true;
           }),
         };
       }
@@ -2831,52 +2823,75 @@ export const layer: Layer.Layer<
         const captureStartingRun = (run: OrchestrationV2Run) => {
           startingRun = run;
         };
+        let setupClaim:
+          | { readonly path: string; readonly done: Deferred.Deferred<void> }
+          | undefined;
+        const releaseSetupClaim = Effect.sync(() => {
+          if (setupClaim === undefined) return;
+          if (pendingWorktreeSetups.get(setupClaim.path) === setupClaim.done) {
+            pendingWorktreeSetups.delete(setupClaim.path);
+          }
+          Deferred.doneUnsafe(setupClaim.done, Effect.void);
+          setupClaim = undefined;
+        });
         return yield* Effect.gen(function* () {
-          // Storage cleanup removes worktrees under the same lease. Only startup
-          // holds it; the provider turn runs after it is released.
-          const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
-          const cwd =
-            thread.worktreePath ??
-            (yield* projects
-              .getById(thread.projectId, { includeDeleted: true })
-              .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
-          // Settling a turn a restart cut off changes what a start reads, so it starts once more.
-          const startSettled = start(input, captureStartingRun).pipe(
-            Effect.filterOrElse(
-              (started) => started !== CUT_TURN_SETTLED,
-              () => start(input, captureStartingRun),
-            ),
-            Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
-          );
-          const worktreePath =
-            thread.worktreePath === null ? undefined : path.resolve(thread.worktreePath);
-          const providerTurn = yield* cwd === undefined
-            ? startSettled
-            : withTurnStartReservation(
-                fileSystem,
-                path,
-                path.resolve(cwd),
-                worktreePath === undefined
-                  ? startSettled
-                  : withWorkspaceLease(
-                      worktreePath,
-                      Effect.gen(function* () {
-                        const pendingSetup = pendingWorktreeSetups.get(worktreePath);
-                        if (pendingSetup !== undefined) return { pendingSetup };
-                        return yield* startSettled;
-                      }),
-                    ),
-              );
-          if (providerTurn !== undefined && "pendingSetup" in providerTurn) {
-            // The setup terminal takes this lease, so wait outside it.
-            yield* Deferred.await(providerTurn.pendingSetup);
-            yield* startWithWorkspaceLease(input);
-          } else if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
-            yield* providerTurn.worktreeSetup;
-          } else if (providerTurn !== undefined) {
+          while (true) {
+            // Storage cleanup removes worktrees under the same lease. Only startup
+            // holds it; the provider turn runs after it is released.
+            const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
+            const cwd =
+              thread.worktreePath ??
+              (yield* projects
+                .getById(thread.projectId, { includeDeleted: true })
+                .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+            // Settling a turn a restart cut off changes what a start reads, so it starts once more.
+            const startSettled = start(input, captureStartingRun).pipe(
+              Effect.filterOrElse(
+                (started) => started !== CUT_TURN_SETTLED,
+                () => start(input, captureStartingRun),
+              ),
+              Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
+            );
+            const worktreePath =
+              thread.worktreePath === null ? undefined : path.resolve(thread.worktreePath);
+            const providerTurn = yield* cwd === undefined
+              ? startSettled
+              : withTurnStartReservation(
+                  fileSystem,
+                  path,
+                  path.resolve(cwd),
+                  worktreePath === undefined
+                    ? startSettled
+                    : withWorkspaceLease(
+                        worktreePath,
+                        Effect.gen(function* () {
+                          const pendingSetup = pendingWorktreeSetups.get(worktreePath);
+                          if (pendingSetup !== undefined) return { pendingSetup };
+                          const started = yield* startSettled;
+                          // Claimed before the lease is released, so no other start slips in.
+                          if (started !== undefined && "worktreeSetup" in started) {
+                            setupClaim = { path: worktreePath, done: Deferred.makeUnsafe<void>() };
+                            pendingWorktreeSetups.set(worktreePath, setupClaim.done);
+                          }
+                          return started;
+                        }),
+                      ),
+                );
+            if (providerTurn === undefined) return;
+            if ("pendingSetup" in providerTurn) {
+              // The setup terminal takes this lease, so wait outside it.
+              yield* Deferred.await(providerTurn.pendingSetup);
+              continue;
+            }
+            if ("worktreeSetup" in providerTurn) {
+              const setUp = yield* providerTurn.worktreeSetup;
+              yield* releaseSetupClaim;
+              if (setUp) continue;
+              return;
+            }
             // Run execution owns finalization after the running write. A later
             // failure must not settle a replacement attempt committed by steering.
-            yield* providerTurn.pipe(
+            return yield* providerTurn.pipe(
               Effect.catchCauseIf(
                 (cause) => !Cause.hasInterruptsOnly(cause),
                 (cause) =>
@@ -2889,6 +2904,7 @@ export const layer: Layer.Layer<
             );
           }
         }).pipe(
+          Effect.ensuring(releaseSetupClaim),
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterruptsOnly(cause),
             (cause) =>
