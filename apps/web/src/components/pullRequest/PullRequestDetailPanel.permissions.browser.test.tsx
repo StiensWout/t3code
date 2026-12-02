@@ -17,14 +17,17 @@ import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { isMacPlatform } from "~/lib/utils";
 import { act, fakeTimers, render } from "../../../test/render";
 
-const { command, newThread, permissions, prepareThread, reads, shown } = vi.hoisted(() => ({
-  command: vi.fn(),
-  newThread: vi.fn(),
-  permissions: { checkout: true, operate: true },
-  prepareThread: vi.fn(),
-  reads: { diff: [] as unknown[] },
-  shown: { detail: null as PullRequestDetailView | null },
-}));
+const { command, newThread, permissions, prepareThread, reads, removeWorktree, shown } = vi.hoisted(
+  () => ({
+    command: vi.fn(),
+    removeWorktree: vi.fn(),
+    newThread: vi.fn(),
+    permissions: { checkout: true, operate: true },
+    prepareThread: vi.fn(),
+    reads: { diff: [] as unknown[] },
+    shown: { detail: null as PullRequestDetailView | null },
+  }),
+);
 
 vi.mock(import("~/hooks/useHandleNewThread"), () => ({
   useNewThreadHandler: (() => newThread) as never,
@@ -79,9 +82,20 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
     },
   };
 });
-vi.mock(import("~/state/use-atom-command"), async (original) => ({
+vi.mock(import("~/state/use-atom-command"), async (original) => {
+  const { vcsEnvironment } = await import("~/state/vcs");
+  return {
+    ...(await original()),
+    useAtomCommand: ((atom: unknown) =>
+      atom === vcsEnvironment.removeWorktree ? removeWorktree : command) as never,
+  };
+});
+vi.mock(import("~/state/use-atom-query-runner"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => command) as never,
+  useAtomQueryRunner: (() => async () => ({
+    _tag: "Success",
+    value: { threadIds: [] },
+  })) as never,
 }));
 
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -168,6 +182,7 @@ function setup() {
   reads.diff = [];
   shown.detail = detail;
   command.mockReset();
+  removeWorktree.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
   newThread.mockReset();
   prepareThread.mockReset();
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
@@ -435,6 +450,7 @@ it("stops a detail-panel checkout handoff when its loading toast is dismissed", 
       branch: string;
       worktreePath: string;
       isOnPullRequestHead: boolean;
+      createdWorktree: boolean;
       pullRequest: { url: string };
     };
   }>();
@@ -468,6 +484,7 @@ it("stops a detail-panel checkout handoff when its loading toast is dismissed", 
         branch: "feature",
         worktreePath: "/workspace-worktrees/feature",
         isOnPullRequestHead: true,
+        createdWorktree: true,
         pullRequest: { url: detail.url },
       },
     });
@@ -475,6 +492,12 @@ it("stops a detail-panel checkout handoff when its loading toast is dismissed", 
   });
 
   await expect.element(resolve).toBeEnabled();
+  await vi.waitFor(() => {
+    expect(removeWorktree).toHaveBeenCalledWith({
+      environmentId,
+      input: { cwd: detail.workspaceRoot, path: "/workspace-worktrees/feature", force: false },
+    });
+  });
   await vi.waitFor(() => {
     expect(
       useComposerDraftStore.getState().getDraftSession(checkoutDraftId)?.branch ?? null,
