@@ -40,11 +40,13 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
   const { runFork, refEpoch, fileRevisionsEpoch, toPullRequestError } = dependencies;
   interface HeldFileRevisions {
     readonly at: number;
+    readonly read: number;
     readonly asked: ReadonlySet<string>;
     readonly revisions: ReadonlyMap<string, string>;
   }
   const heldFileRevisions = new Map<string, HeldFileRevisions>();
   const refreshingFileRevisions = new Set<string>();
+  let fileRevisionReads = 0;
 
   // Epochs use remote spelling; canonicalize client refs before keying.
   const fileRevisionsKey = (project: SupportedProject, ref: PullRequestRef) =>
@@ -60,9 +62,12 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
     key: string,
     paths: ReadonlyArray<string>,
     answer: ProviderFileRevisions,
+    read: number,
   ) =>
     Effect.map(Clock.currentTimeMillis, (at) => {
       const held = heldFileRevisions.get(key);
+      // A read that started before the held one may describe an older head.
+      if (held !== undefined && held.read > read) return answer.revisions;
       const carried =
         held !== undefined && at - held.at <= Duration.toMillis(FILE_REVISIONS_STALE_WINDOW)
           ? held
@@ -93,7 +98,7 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
       const stamped = [...revisions.keys()].every((path) => answer.revisions.has(path))
         ? at
         : (carried?.at ?? at);
-      heldFileRevisions.set(key, { at: stamped, asked, revisions });
+      heldFileRevisions.set(key, { at: stamped, read, asked, revisions });
       return revisions;
     });
 
@@ -119,6 +124,7 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
     // Suspend request construction too; providers may start work while building requests.
     const fetch = Effect.suspend(() => {
       const key = fileRevisionsKey(project, ref);
+      const started = (fileRevisionReads += 1);
       return read({
         cwd: project.project.workspaceRoot,
         repository: project.repository,
@@ -127,7 +133,7 @@ const makeFileRevisions = (dependencies: FileRevisionsDependencies) => {
         paths,
       }).pipe(
         Effect.mapError(toPullRequestError(operation)),
-        Effect.flatMap((answer) => recordFileRevisions(key, paths, answer)),
+        Effect.flatMap((answer) => recordFileRevisions(key, paths, answer, started)),
       );
     });
     return Effect.flatMap(Clock.currentTimeMillis, (now) => {
