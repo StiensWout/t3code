@@ -170,6 +170,20 @@ describe("diff comment drafts", () => {
     expect(container.querySelector("p")?.textContent).toBe("Keep this draft");
   });
 
+  it("submits the excerpt the draft selected when a refresh replaces that line", async () => {
+    using _drafts = setup();
+    await using screen = await render(view([file("notes.txt")]), { container });
+    await click("Comment on notes.txt");
+    await typeComment("Check this wording");
+    const refreshed = file("notes.txt", 2, "change", undefined, "@@ -1 +1 @@\n-old\n+newer\n");
+    await screen.rerender(view([refreshed], "refreshed"));
+    await click("Comment");
+    const [comment] =
+      useComposerDraftStore.getState().getComposerDraft(target)?.reviewComments ?? [];
+    expect(comment?.text).toBe("Check this wording");
+    expect(comment?.diff.split("\n")).toContain("+new");
+  });
+
   it("anchors upward-dragged drafts and submitted comments below the bottom line", async () => {
     using _drafts = setup({ start: 3, end: 1, side: "additions" });
     const entry = file(
