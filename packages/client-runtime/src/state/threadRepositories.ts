@@ -692,7 +692,8 @@ export function resolveWorktreeRepositorySelection(
     /** Null while the project's tracked folders are still loading. */
     readonly choices: ReadonlyArray<WorktreeRepositoryChoice> | null;
     readonly chosen: ReadonlyArray<string> | undefined;
-    readonly projectRoot: string | undefined;
+    /** Lets a stored choice drop repositories on another drive before the folders load. */
+    readonly projectRoot?: string | undefined;
   },
   resolve: M = mFallback,
 ): WorktreeRepositorySelection {
