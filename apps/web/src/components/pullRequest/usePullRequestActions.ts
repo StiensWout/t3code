@@ -39,6 +39,7 @@ import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions"
 import { trackPendingDraftCheckout } from "~/lib/draftWorkspaceDefaults";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { pullRequestEnvironment } from "~/state/pullRequests";
+import { vcsEnvironment } from "~/state/vcs";
 
 import { m } from "~/i18n/messages";
 
@@ -383,6 +384,15 @@ type PreparedCheckout = Awaited<
 >;
 type DraftCheckoutResult = PreparedCheckout | { readonly _tag: "Cancelled" };
 
+/** Removes a worktree a checkout created for a draft that no longer uses it. */
+export function useDiscardCheckoutWorktree(environmentId: EnvironmentId, cwd: string | null) {
+  const removeWorktree = useAtomCommand(vcsEnvironment.removeWorktree, { reportFailure: false });
+  return (path: string) => {
+    if (cwd === null) return;
+    void removeWorktree({ environmentId, input: { cwd, path, force: true } });
+  };
+}
+
 /**
  * Moves the draft opened for a checkout onto it once it is ready, keeping whatever the user
  * typed meanwhile. A send from that draft waits for this so it starts in the checkout.
@@ -392,9 +402,16 @@ export function prepareDraftCheckout(
   projectRef: ScopedProjectRef,
   checkout: Promise<PreparedCheckout>,
   isCancelled: () => boolean = () => false,
+  discardWorktree: (path: string) => void = () => {},
 ): Promise<DraftCheckoutResult> {
   const result = checkout.then((prepared): DraftCheckoutResult => {
-    if (!isCurrent() || isCancelled()) return { _tag: "Cancelled" };
+    if (!isCurrent() || isCancelled()) {
+      if (prepared._tag === "Success" && prepared.value.createdWorktree) {
+        const { worktreePath } = prepared.value;
+        if (worktreePath !== null) discardWorktree(worktreePath);
+      }
+      return { _tag: "Cancelled" };
+    }
     if (prepared._tag === "Failure") return prepared;
     const { branch, worktreePath, pullRequest } = prepared.value;
     // A waiting send resumes right after this and must render the checkout first.
@@ -435,6 +452,7 @@ export function usePullRequestHandoffs({
     environmentId,
     cwd: detail?.workspaceRoot ?? null,
   });
+  const discardWorktree = useDiscardCheckoutWorktree(environmentId, detail?.workspaceRoot ?? null);
   // Serialize all handoffs because they check out the same pull request.
   const [handoff, setHandoff] = useState<string | null>(null);
   // Prompt links hand over a URL alone, so the URL is what names the host.
@@ -548,6 +566,7 @@ export function usePullRequestHandoffs({
         threadId: opened.threadId,
       }),
       () => cancelled,
+      discardWorktree,
     );
     setHandoff(null);
     if (cancelled || prepared._tag === "Cancelled") {

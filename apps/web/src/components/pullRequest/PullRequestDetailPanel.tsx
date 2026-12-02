@@ -62,6 +62,7 @@ import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
   prepareDraftCheckout,
+  useDiscardCheckoutWorktree,
   usePullRequestDefaultMergeMethodResolver,
   writeHandoffToComposer,
 } from "./usePullRequestActions";
@@ -943,6 +944,7 @@ export function PullRequestDetailPanel({
     environmentId: actingEnvironmentId,
     cwd: checkoutRoot,
   });
+  const discardWorktree = useDiscardCheckoutWorktree(actingEnvironmentId, checkoutRoot);
 
   const finishAction = async (
     action: PullRequestAction,
@@ -1222,6 +1224,7 @@ export function PullRequestDetailPanel({
         threadId: opened.threadId,
       }),
       () => cancelled,
+      discardWorktree,
     );
     setHandoff(null);
     if (cancelled || prepared._tag === "Cancelled") {

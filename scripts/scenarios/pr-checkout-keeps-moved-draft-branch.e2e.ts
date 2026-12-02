@@ -39,6 +39,7 @@ test(
       branch: "review-42",
       worktreePath: worktree,
       isOnPullRequestHead: true,
+      createdWorktree: false,
       pullRequest: {
         number: 42,
         title: "Review branch",
