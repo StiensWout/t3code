@@ -600,6 +600,7 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly threadId?: ThreadId;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -659,7 +660,7 @@ function makeLocalCommandHarness(input: {
 }) {
   const settledRuns: Array<string> = [];
   const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
-  const threadId = ThreadId.make("thread-native-account-command");
+  const threadId = input.threadId ?? ThreadId.make("thread-native-account-command");
   const runId = RunId.make("run-native-account-command");
   const rootNodeId = NodeId.make("root-native-account-command");
   const attemptId = RunAttemptId.make("attempt-native-account-command");
@@ -2337,6 +2338,53 @@ effectIt.effect("runs setup for a worktree a send recreated before dispatch", ()
     expect(runSetup).toHaveBeenCalledWith(expect.objectContaining({ worktreePath }));
     expect(harness.open).toHaveBeenCalledTimes(1);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+effectIt.effect("keeps a second thread waiting for synchronous setup in its shared checkout", () =>
+  Effect.gen(function* () {
+    const worktreePath = "/tmp/provider-start-shared-restored-checkout";
+    const setupStarted = yield* Deferred.make<void>();
+    const setupDone = yield* Deferred.make<ProjectSetupScriptRunner.ProjectSetupScriptCompletion>();
+    const first = makeLocalCommandHarness({
+      text: "Continue",
+      worktreePath,
+      recreatedBeforeDispatch: true,
+      failReadsAfterRunning: true,
+      runSetup: () =>
+        withWorkspaceLease(worktreePath, Deferred.succeed(setupStarted, undefined)).pipe(
+          Effect.as({
+            status: "started",
+            scriptId: "setup",
+            scriptName: "Setup",
+            scriptCommand: "setup",
+            terminalId: "setup-test",
+            cwd: worktreePath,
+            async: false,
+            completion: Deferred.await(setupDone),
+          }),
+        ),
+    });
+    const fork = makeLocalCommandHarness({
+      text: "Continue in the fork",
+      threadId: ThreadId.make("fork-in-restored-checkout"),
+      worktreePath,
+      failReadsAfterRunning: true,
+    });
+
+    const restoring = yield* first.start.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(setupStarted);
+    const otherTurn = yield* fork.start.pipe(Effect.forkChild({ startImmediately: true }));
+    const statusWhileSettingUp = fork.projection().runs.at(-1)?.status;
+    const forkOpensWhileSettingUp = fork.open.mock.calls.length;
+    yield* Deferred.succeed(setupDone, { exitCode: 0, durationMs: 0 });
+    yield* Fiber.join(restoring);
+    yield* Fiber.join(otherTurn);
+
+    expect(statusWhileSettingUp).toBe("starting");
+    expect(fork.projection().runs.at(-1)?.status).toBe("running");
+    expect(forkOpensWhileSettingUp).toBe(0);
+    expect(fork.open).toHaveBeenCalled();
+  }),
 );
 
 effectIt.effect(
