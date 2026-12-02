@@ -7524,7 +7524,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         mode: "local",
       });
 
-      expect(result).toMatchObject({ branch: "feature/pr-safe", isOnPullRequestHead: true });
+      expect(result).toMatchObject({
+        branch: "feature/pr-safe",
+        isOnPullRequestHead: true,
+        createdWorktree: false,
+      });
       expect((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim()).toBe(pullHead);
     }),
   );
@@ -7969,7 +7973,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(
           (yield* runGit(result.worktreePath as string, ["rev-parse", "HEAD"])).stdout.trim(),
         ).toBe(head);
-        expect(result).toMatchObject({ branch: "feature/pr-existing", isOnPullRequestHead });
+        expect(result).toMatchObject({
+          branch: "feature/pr-existing",
+          isOnPullRequestHead,
+          createdWorktree: true,
+        });
       }),
   );
 
@@ -8448,6 +8456,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         mode: "worktree",
       });
       const worktreePath = created.worktreePath as string;
+      expect(created.createdWorktree).toBe(true);
       expect(
         (yield* runGit(worktreePath, ["rev-parse", "--abbrev-ref", "@{upstream}"], true)).exitCode,
       ).not.toBe(0);
@@ -8470,7 +8479,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(result.worktreePath && NodeFS.realpathSync.native(result.worktreePath)).toBe(
         NodeFS.realpathSync.native(worktreePath),
       );
-      expect(result.isOnPullRequestHead).toBe(true);
+      expect(result).toMatchObject({ isOnPullRequestHead: true, createdWorktree: false });
       expect((yield* runGit(worktreePath, ["rev-parse", "HEAD"])).stdout.trim()).toBe(updatedHead);
     }),
   );
