@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -40,6 +41,9 @@ import { trackPendingDraftCheckout } from "~/lib/draftWorkspaceDefaults";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { vcsEnvironment } from "~/state/vcs";
+import { orchestrationEnvironment } from "~/state/orchestration";
+import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
+import { formatWorktreePathForDisplay } from "~/worktreeCleanup";
 
 import { m } from "~/i18n/messages";
 
@@ -386,10 +390,34 @@ type DraftCheckoutResult = PreparedCheckout | { readonly _tag: "Cancelled" };
 
 /** Removes a worktree a checkout created for a draft that no longer uses it. */
 export function useDiscardCheckoutWorktree(environmentId: EnvironmentId, cwd: string | null) {
+  const loadWorktreeThreadIds = useAtomQueryRunner(orchestrationEnvironment.worktreeThreadIds, {
+    reportFailure: false,
+    refresh: true,
+  });
   const removeWorktree = useAtomCommand(vcsEnvironment.removeWorktree, { reportFailure: false });
+  const refreshVcsStatus = useAtomCommand(vcsEnvironment.refreshStatus, { reportFailure: false });
+  const discard = async (cwd: string, path: string) => {
+    // Another checkout may have reused the worktree meanwhile: keep it when a thread works there,
+    // and without force Git keeps it when it has changes.
+    const occupants = await loadWorktreeThreadIds({ environmentId, input: { worktreePath: path } });
+    if (occupants._tag !== "Success" || occupants.value.threadIds.length > 0) return;
+    const removed = await removeWorktree({ environmentId, input: { cwd, path, force: false } });
+    if (removed._tag === "Success") {
+      await refreshVcsStatus({ environmentId, input: { cwd } });
+      return;
+    }
+    const message =
+      thrownErrorMessage(squashAtomCommandFailure(removed), m) ?? m(msg("An error occurred."));
+    toastManager.add({
+      type: "error",
+      title: m(msg("Failed to delete worktree")),
+      description: m(
+        msg`Could not remove ${{ path: formatWorktreePathForDisplay(path) }}. ${{ message }}`,
+      ),
+    });
+  };
   return (path: string) => {
-    if (cwd === null) return;
-    void removeWorktree({ environmentId, input: { cwd, path, force: true } });
+    if (cwd !== null) void discard(cwd, path);
   };
 }
 
