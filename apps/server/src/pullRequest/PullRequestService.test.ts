@@ -5016,6 +5016,63 @@ it.effect("records shown revisions until the reader ticks the pushed version", (
   }),
 );
 
+it.effect("keeps a file viewed when an older Forgejo diff finishes after the press", () =>
+  Effect.gen(function* () {
+    const path = "src/a.ts";
+    const revisions = new Map([[path, "old-blob"]]);
+    const reading = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+    const release = yield* Deferred.make<void>();
+    let holdNextRead = false;
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "Forgejo project",
+          workspaceRoot: "/a",
+          repository: "demo/project",
+          provider: "forgejo",
+          host: "forgejo.example",
+        }),
+      ],
+      providers: [
+        {
+          ...environmentViewedProvider(revisions, []),
+          kind: SourceControlProviderKind.make("forgejo"),
+          getFileRevisions: () =>
+            Effect.withFiber((fiber) => {
+              const answer = { revisions: new Map(revisions), complete: true };
+              if (!holdNextRead) return Effect.succeed(answer);
+              holdNextRead = false;
+              return Deferred.succeed(reading, fiber).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(answer),
+              );
+            }),
+        },
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "demo/project", number: 1 };
+    const setViewed = (viewed: boolean) =>
+      service.setFilesViewed({ ...reference, files: [{ path, viewed }] });
+    yield* setViewed(true);
+    yield* TestClock.adjust("61 seconds");
+    holdNextRead = true;
+    yield* service.filesViewed(reference);
+    const olderRead = yield* Deferred.await(reading);
+
+    revisions.set(path, "new-blob");
+    yield* setViewed(false);
+    yield* setViewed(true);
+    for (let number = 2; number <= 65; number += 1) {
+      yield* service.setFilesViewed({ ...reference, number, files: [{ path, viewed: true }] });
+    }
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.await(olderRead);
+
+    assert.strictEqual((yield* service.filesViewed(reference)).files[0]?.state, "viewed");
+  }),
+);
+
 it.effect("keeps a deleted file cleared, which the head has no version of at all", () =>
   Effect.gen(function* () {
     const service = yield* environmentViewedService(new Map(), []);
