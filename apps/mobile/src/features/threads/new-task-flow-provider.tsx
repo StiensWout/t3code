@@ -446,7 +446,11 @@ export function NewTaskFlowProvider(
   const draftStartFromOrigin = selectedProjectDraft.workspaceSelection?.startFromOrigin;
   const draftRepositories = workspaceSelection.repositories;
   const worktreeRepositorySelection = resolveWorktreeRepositorySelection(
-    { choices: worktreeRepositoryChoices, chosen: draftRepositories },
+    {
+      choices: worktreeRepositoryChoices,
+      chosen: draftRepositories,
+      projectRoot: selectedProject?.workspaceRoot,
+    },
     messages,
   );
   const startFromOrigin =
@@ -780,6 +784,7 @@ export function NewTaskFlowProvider(
     const repositories = resolveWorktreeRepositorySelection({
       choices: worktreeRepositoryChoices,
       chosen,
+      projectRoot: selectedProject?.workspaceRoot,
     }).strategyRepositories;
     return {
       ...(repositories === undefined

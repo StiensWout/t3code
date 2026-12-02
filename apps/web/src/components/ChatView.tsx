@@ -2491,6 +2491,7 @@ export default function ChatView(props: ChatViewProps) {
     chosen: isLocalDraftThread
       ? (draftThread?.worktreeRepositories ?? rememberedWorktreeRepositories)
       : undefined,
+    projectRoot: activeProject?.workspaceRoot,
   }).strategyRepositories;
   const localCheckoutBranchMismatch = isServerThread
     ? resolveLocalCheckoutBranchMismatch({

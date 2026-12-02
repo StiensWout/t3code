@@ -48,5 +48,9 @@ export function useWorktreeRepositoryChoices(
     folders: folders.data.folders,
     projectRoot: project.workspaceRoot,
   });
-  return { choices, tracksGitRepositories: choices.length > 0 };
+  // A repository the picker leaves out can still take a worktree from the project's layout.
+  return {
+    choices,
+    tracksGitRepositories: folders.data.folders.some((folder) => folder.state === "git"),
+  };
 }

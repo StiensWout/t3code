@@ -70,7 +70,10 @@ export const WorktreeRepositoriesControl = memo(function WorktreeRepositoriesCon
 
   if (choices === null || choices.length === 0) return null;
 
-  const selection = resolveWorktreeRepositorySelection({ choices, chosen: effective }, messages);
+  const selection = resolveWorktreeRepositorySelection(
+    { choices, chosen: effective, projectRoot: props.project.workspaceRoot },
+    messages,
+  );
   const selected = new Set(selection.selected);
   const choose = (paths: ReadonlyArray<string>) => {
     setDraftThreadContext(props.draftTarget, { worktreeRepositories: paths });

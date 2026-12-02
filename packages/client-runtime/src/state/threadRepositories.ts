@@ -125,6 +125,13 @@ function pathSegments(path: string): { root: string; segments: string[] } | unde
   // A backslash is a separator on Windows but an ordinary filename character on POSIX.
   if (path.startsWith("/")) return { root: "/", segments: path.split("/").filter(Boolean) };
   const segments = path.replaceAll("\\", "/").split("/").filter(Boolean);
+  // A UNC path's root is its \\server\share, as on Windows nothing crosses shares.
+  if (path.startsWith("\\\\")) {
+    return {
+      root: `\\\\${segments.slice(0, 2).join("\\").toLowerCase()}`,
+      segments: segments.slice(2),
+    };
+  }
   if (path.startsWith("\\")) return { root: "\\", segments };
   const drive = segments[0];
   if (drive === undefined || !/^[a-zA-Z]:$/.test(drive)) return undefined;
@@ -632,9 +639,14 @@ export interface WorktreeRepositoryChoice {
   readonly relativePath?: string;
 }
 
+/** Whether the server can lay out a worktree of the repository beside the project folder. */
+function reachesProjectRoot(projectRoot: string, repositoryPath: string): boolean {
+  return relativeFolderPath(projectRoot, repositoryPath) !== undefined;
+}
+
 /**
- * A project's tracked Git folders, in the project's order. One on another Windows drive is left
- * out, as the server cannot lay it out beside the project folder.
+ * A project's tracked Git folders, in the project's order. One on another Windows drive or share
+ * is left out, as the server cannot lay it out beside the project folder.
  */
 export function worktreeRepositoryChoices(input: {
   readonly folders: ReadonlyArray<Pick<WorkspaceFolder, "path" | "name" | "state">>;
@@ -680,11 +692,16 @@ export function resolveWorktreeRepositorySelection(
     /** Null while the project's tracked folders are still loading. */
     readonly choices: ReadonlyArray<WorktreeRepositoryChoice> | null;
     readonly chosen: ReadonlyArray<string> | undefined;
+    readonly projectRoot: string | undefined;
   },
   resolve: M = mFallback,
 ): WorktreeRepositorySelection {
-  const { choices, chosen } = input;
+  const { choices, projectRoot } = input;
   if (choices === null) {
+    const chosen =
+      projectRoot === undefined
+        ? input.chosen
+        : input.chosen?.filter((path) => reachesProjectRoot(projectRoot, path));
     const selected = chosen ?? [];
     return {
       selected,
@@ -693,6 +710,7 @@ export function resolveWorktreeRepositorySelection(
       strategyRepositories: chosen?.map((path) => ({ path })),
     };
   }
+  const { chosen } = input;
   const takesAllByDefault = choices.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX;
   const wanted = chosen === undefined ? null : new Set(chosen);
   const selected = choices.flatMap((choice) =>
