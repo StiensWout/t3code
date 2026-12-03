@@ -850,6 +850,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const piSettingsAgentDir = yield* makeTempDir("t3code-pi-settings-agent-");
         const piSettingsSessionDir = yield* makeTempDir("t3code-pi-settings-sessions-");
         const piSettingsWorkspace = yield* makeTempDir("t3code-workspace-pi-settings-");
+        const piEarlierWorkspace = yield* makeTempDir("t3code-workspace-pi-earlier-");
 
         // Pi nests sessions per cwd by default and keeps a custom session directory flat.
         for (const [filePath, cwd, mtime] of [
@@ -872,6 +873,11 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             path.join(piSettingsSessionDir, "2026-01-06_pi-settings.jsonl"),
             piSettingsWorkspace,
             "2026-01-06T00:00:00.000Z",
+          ],
+          [
+            path.join(piSettingsAgentDir, "sessions", "--slug--", "2026-01-01_pi-earlier.jsonl"),
+            piEarlierWorkspace,
+            "2026-01-01T12:00:00.000Z",
           ],
         ] as const) {
           yield* writeTranscript({
@@ -965,6 +971,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           [piFlatWorkspace, ["pi"]],
           [piWorkspace, ["pi"]],
           [codexWorkspace, ["codex"]],
+          [piEarlierWorkspace, ["pi"]],
           [claudeWorkspace, ["claudeAgent"]],
         ]);
       }),

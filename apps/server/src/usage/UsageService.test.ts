@@ -3,6 +3,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
 
@@ -1786,6 +1787,15 @@ describe("UsageService", () => {
           "~/tilde-settings-sessions",
         ],
         [
+          "~/settings-url-pi",
+          undefined,
+          "url-settings-sessions",
+          undefined,
+          undefined,
+          undefined,
+          NodeURL.pathToFileURL(NodePath.join(home, "url-settings-sessions")).href,
+        ],
+        [
           "~/settings-relative-pi",
           undefined,
           "settings-relative-pi/sessions",
@@ -1809,10 +1819,27 @@ describe("UsageService", () => {
           await NodeFSP.mkdir(dir, { recursive: true });
           if (settingsSessionDir !== undefined && agentDir !== undefined) {
             const settingsDir = NodePath.join(home, agentDir.slice(2));
-            await NodeFSP.mkdir(settingsDir, { recursive: true });
+            await NodeFSP.mkdir(NodePath.join(settingsDir, "sessions"), { recursive: true });
             await NodeFSP.writeFile(
               NodePath.join(settingsDir, "settings.json"),
               encodeUnknownJsonString({ sessionDir: settingsSessionDir }),
+            );
+            // History saved before the setting stays in Pi's default folder.
+            await NodeFSP.writeFile(
+              NodePath.join(settingsDir, "sessions", "earlier.jsonl"),
+              [
+                { type: "session", id: "earlier" },
+                {
+                  type: "usage",
+                  id: "earlier",
+                  timestamp: "2026-08-01T10:00:00Z",
+                  provider: "openai",
+                  model: "model",
+                  usage: { input: 3 },
+                },
+              ]
+                .map((line) => encodeUnknownJsonString(line))
+                .join("\n") + "\n",
             );
           }
           await NodeFSP.writeFile(
@@ -1836,8 +1863,10 @@ describe("UsageService", () => {
           const service = yield* UsageService.make;
           const summary = yield* service.readSummary(WINDOW);
           const pi = summary.buckets.filter((bucket) => bucket.provider === "pi");
-          assert.strictEqual(pi.length, 1);
-          assert.strictEqual(pi[0]?.totals.uncachedInputTokens, 7);
+          assert.strictEqual(
+            pi.reduce((sum, bucket) => sum + bucket.totals.uncachedInputTokens, 0),
+            settingsSessionDir !== undefined && sessionDir === undefined ? 10 : 7,
+          );
           assert.strictEqual(
             summary.sources.find((source) => source.fingerprint.provider === "pi")?.fingerprint
               .resolvedHomePath,

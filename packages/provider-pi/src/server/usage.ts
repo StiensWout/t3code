@@ -147,7 +147,7 @@ export const piUsageReader: ProviderUsageReader<PiSettings, PiUsageReaderEnv> = 
       ...(launchDir !== undefined && path.isAbsolute(launchDir)
         ? [{ dir: path.resolve(launchDir) }]
         : []),
-      { dir: yield* resolvePiSessionsDir(environment, launchHome) },
+      ...(yield* resolvePiSessionsDirs(environment, launchHome)).map((dir) => ({ dir })),
     ];
   }),
 };
@@ -178,18 +178,22 @@ const decodePiAgentSettings = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ sessionDir: Schema.optional(Schema.String) })),
 );
 
-/** Where Pi stores session JSONL files for a provider environment, matching Pi's own lookup. */
-export const resolvePiSessionsDir = Effect.fn("resolvePiSessionsDir")(function* (
+/**
+ * Where Pi stores session JSONL files for a provider environment, matching Pi's own lookup.
+ * A settings `sessionDir` comes first, and the default folder stays for history saved before it.
+ */
+export const resolvePiSessionsDirs = Effect.fn("resolvePiSessionsDirs")(function* (
   environment: NodeJS.ProcessEnv,
   home: string,
 ) {
   const path = yield* Path.Path;
   const sessionDir = environment.PI_CODING_AGENT_SESSION_DIR;
-  if (sessionDir) return path.resolve(expandHomePath(sessionDir, home));
+  if (sessionDir) return [path.resolve(expandHomePath(sessionDir, home))];
   const agentDir = environment.PI_CODING_AGENT_DIR;
   const resolvedAgentDir = path.resolve(
     agentDir ? expandHomePath(agentDir, home) : path.join(home, ".pi", "agent"),
   );
+  const defaultDir = path.join(resolvedAgentDir, "sessions");
   const fileSystem = yield* FileSystem.FileSystem;
   const settings = yield* fileSystem
     .readFileString(path.join(resolvedAgentDir, "settings.json"))
@@ -198,9 +202,17 @@ export const resolvePiSessionsDir = Effect.fn("resolvePiSessionsDir")(function* 
       Effect.orElseSucceed(() => Option.none()),
     );
   const settingsDir = Option.isSome(settings) ? settings.value.sessionDir : undefined;
-  const expandedSettingsDir = settingsDir ? expandHomePath(settingsDir, home) : undefined;
+  const expandedSettingsDir = !settingsDir
+    ? undefined
+    : settingsDir.startsWith("file://")
+      ? URL.canParse(settingsDir)
+        ? yield* path.fromFileUrl(new URL(settingsDir)).pipe(Effect.orElseSucceed(() => undefined))
+        : undefined
+      : expandHomePath(settingsDir, home);
   // Pi resolves a relative settings `sessionDir` against each launch's cwd, which has no single answer here.
-  return expandedSettingsDir !== undefined && path.isAbsolute(expandedSettingsDir)
-    ? path.resolve(expandedSettingsDir)
-    : path.join(resolvedAgentDir, "sessions");
+  if (expandedSettingsDir === undefined || !path.isAbsolute(expandedSettingsDir)) {
+    return [defaultDir];
+  }
+  const settingsSessionsDir = path.resolve(expandedSettingsDir);
+  return settingsSessionsDir === defaultDir ? [defaultDir] : [settingsSessionsDir, defaultDir];
 });
