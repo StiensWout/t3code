@@ -1727,7 +1727,15 @@ describe("UsageService", () => {
   it.effect("discovers Pi history in its default home and directory overrides", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;
-      for (const [agentDir, sessionDir, relativeDir, launchArgs, instanceHome, platform] of [
+      for (const [
+        agentDir,
+        sessionDir,
+        relativeDir,
+        launchArgs,
+        instanceHome,
+        platform,
+        settingsSessionDir,
+      ] of [
         [undefined, undefined, ".pi/agent/sessions", undefined],
         ["~/custom-pi", undefined, "custom-pi/sessions", undefined],
         ["~/spaced-pi ", "", "spaced-pi /sessions", undefined],
@@ -1759,10 +1767,54 @@ describe("UsageService", () => {
           undefined,
           "pi-session-home",
         ],
+        [
+          "~/settings-pi",
+          undefined,
+          "settings-sessions",
+          undefined,
+          undefined,
+          undefined,
+          NodePath.join(home, "settings-sessions"),
+        ],
+        [
+          "~/settings-tilde-pi",
+          undefined,
+          "tilde-settings-sessions",
+          undefined,
+          undefined,
+          undefined,
+          "~/tilde-settings-sessions",
+        ],
+        [
+          "~/settings-relative-pi",
+          undefined,
+          "settings-relative-pi/sessions",
+          undefined,
+          undefined,
+          undefined,
+          "relative-sessions",
+        ],
+        [
+          "~/settings-env-pi",
+          "~/env-sessions",
+          "env-sessions",
+          undefined,
+          undefined,
+          undefined,
+          NodePath.join(home, "settings-ignored"),
+        ],
       ] as const) {
         const dir = NodePath.join(home, relativeDir);
         yield* Effect.promise(async () => {
           await NodeFSP.mkdir(dir, { recursive: true });
+          if (settingsSessionDir !== undefined && agentDir !== undefined) {
+            const settingsDir = NodePath.join(home, agentDir.slice(2));
+            await NodeFSP.mkdir(settingsDir, { recursive: true });
+            await NodeFSP.writeFile(
+              NodePath.join(settingsDir, "settings.json"),
+              encodeUnknownJsonString({ sessionDir: settingsSessionDir }),
+            );
+          }
           await NodeFSP.writeFile(
             NodePath.join(dir, "session.jsonl"),
             [

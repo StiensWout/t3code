@@ -847,6 +847,9 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const piFlatWorkspace = yield* makeTempDir("t3code-workspace-pi-flat-");
         const piInstanceHome = yield* makeTempDir("t3code-pi-instance-home-");
         const piHomeWorkspace = yield* makeTempDir("t3code-workspace-pi-home-");
+        const piSettingsAgentDir = yield* makeTempDir("t3code-pi-settings-agent-");
+        const piSettingsSessionDir = yield* makeTempDir("t3code-pi-settings-sessions-");
+        const piSettingsWorkspace = yield* makeTempDir("t3code-workspace-pi-settings-");
 
         // Pi nests sessions per cwd by default and keeps a custom session directory flat.
         for (const [filePath, cwd, mtime] of [
@@ -865,6 +868,11 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             piHomeWorkspace,
             "2026-01-05T00:00:00.000Z",
           ],
+          [
+            path.join(piSettingsSessionDir, "2026-01-06_pi-settings.jsonl"),
+            piSettingsWorkspace,
+            "2026-01-06T00:00:00.000Z",
+          ],
         ] as const) {
           yield* writeTranscript({
             filePath,
@@ -872,6 +880,11 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             mtimeMs: Date.parse(mtime),
           });
         }
+        yield* writeTranscript({
+          filePath: path.join(piSettingsAgentDir, "settings.json"),
+          contents: encodeTranscriptRecord({ sessionDir: piSettingsSessionDir }),
+          mtimeMs: Date.parse("2026-01-06T00:00:00.000Z"),
+        });
         yield* writeTranscript({
           filePath: path.join(claudeEnvironmentHome, "projects", "-actual", "session.jsonl"),
           contents: claudeSessionLine(claudeWorkspace),
@@ -934,10 +947,20 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
               ],
               config: {},
             },
+            [ProviderInstanceId.make("pi-settings")]: {
+              driver: ProviderDriverKind.make("pi"),
+              enabled: true,
+              environment: [
+                { name: "PI_CODING_AGENT_DIR", value: piSettingsAgentDir, sensitive: false },
+                { name: "PI_CODING_AGENT_SESSION_DIR", value: "", sensitive: false },
+              ],
+              config: {},
+            },
           },
         });
 
         expect(result.candidates.map((candidate) => [candidate.path, candidate.sources])).toEqual([
+          [piSettingsWorkspace, ["pi"]],
           [piHomeWorkspace, ["pi"]],
           [piFlatWorkspace, ["pi"]],
           [piWorkspace, ["pi"]],
