@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { fileURLToPath } from "node:url";
+import * as NodeURL from "node:url";
 
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -140,8 +140,7 @@ export const piUsageReader: ProviderUsageReader<PiSettings, Path.Path> = {
     const platform = yield* HostProcess.Platform;
     const launchHome = piHome(environment, home, platform);
     const sessionDirArg = config === undefined ? undefined : piLaunchSessionDir(config.launchArgs);
-    const launchDir =
-      sessionDirArg === undefined ? undefined : piPath(sessionDirArg, launchHome);
+    const launchDir = sessionDirArg === undefined ? undefined : piPath(sessionDirArg, launchHome);
     // --session-dir moves only T3-launched sessions; terminal sessions stay in Pi's own directory.
     return [
       ...(launchDir !== undefined && path.isAbsolute(launchDir)
@@ -179,7 +178,7 @@ function piPath(value: string, home: string): string {
   const expanded = expandHomePath(value, home);
   if (!expanded.startsWith("file://")) return expanded;
   try {
-    return fileURLToPath(expanded);
+    return NodeURL.fileURLToPath(expanded);
   } catch {
     return expanded;
   }
