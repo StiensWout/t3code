@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeURL from "node:url";
 import * as NodeZlib from "node:zlib";
 
 import { assert, describe, it } from "@effect/vitest";
@@ -1735,6 +1736,24 @@ describe("UsageService", () => {
         ["~/ignored-pi", NodePath.join(home, "absolute-sessions"), "absolute-sessions", undefined],
         ["~/ignored-pi", NodePath.join(home, "spaced-sessions "), "spaced-sessions ", undefined],
         ["~/ignored-pi", undefined, "launch-sessions", "--session-dir ~/launch-sessions"],
+        [
+          NodeURL.pathToFileURL(NodePath.join(home, "url pi")).href,
+          undefined,
+          "url pi/sessions",
+          undefined,
+        ],
+        [
+          "~/ignored-pi",
+          NodeURL.pathToFileURL(NodePath.join(home, "url sessions ")).href,
+          "url sessions ",
+          undefined,
+        ],
+        [
+          "~/ignored-pi",
+          undefined,
+          "url-launch-sessions",
+          "--session-dir " + NodeURL.pathToFileURL(NodePath.join(home, "url-launch-sessions")).href,
+        ],
         [
           "~/ignored-pi",
           undefined,
