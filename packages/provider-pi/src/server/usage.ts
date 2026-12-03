@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import { fileURLToPath } from "node:url";
+
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -138,7 +141,7 @@ export const piUsageReader: ProviderUsageReader<PiSettings, Path.Path> = {
     const launchHome = piHome(environment, home, platform);
     const sessionDirArg = config === undefined ? undefined : piLaunchSessionDir(config.launchArgs);
     const launchDir =
-      sessionDirArg === undefined ? undefined : expandHomePath(sessionDirArg, launchHome);
+      sessionDirArg === undefined ? undefined : piPath(sessionDirArg, launchHome);
     // --session-dir moves only T3-launched sessions; terminal sessions stay in Pi's own directory.
     return [
       ...(launchDir !== undefined && path.isAbsolute(launchDir)
@@ -171,6 +174,17 @@ export function piHome(
   return (platform === "win32" ? environment.USERPROFILE : environment.HOME) || hostHome;
 }
 
+/** Pi expands `~` and accepts `file://` URLs for its directory settings. */
+function piPath(value: string, home: string): string {
+  const expanded = expandHomePath(value, home);
+  if (!expanded.startsWith("file://")) return expanded;
+  try {
+    return fileURLToPath(expanded);
+  } catch {
+    return expanded;
+  }
+}
+
 /** Where Pi stores session JSONL files for a provider environment, matching Pi's own lookup. */
 export function resolvePiSessionsDir(
   environment: NodeJS.ProcessEnv,
@@ -178,10 +192,10 @@ export function resolvePiSessionsDir(
   path: Path.Path,
 ): string {
   const sessionDir = environment.PI_CODING_AGENT_SESSION_DIR;
-  if (sessionDir) return path.resolve(expandHomePath(sessionDir, home));
+  if (sessionDir) return path.resolve(piPath(sessionDir, home));
   const agentDir = environment.PI_CODING_AGENT_DIR;
   return path.resolve(
-    agentDir ? expandHomePath(agentDir, home) : path.join(home, ".pi", "agent"),
+    agentDir ? piPath(agentDir, home) : path.join(home, ".pi", "agent"),
     "sessions",
   );
 }
