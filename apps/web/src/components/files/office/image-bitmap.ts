@@ -4,13 +4,11 @@ import {
 } from "@t3tools/shared/imageDimensions";
 
 export async function officeImageBitmap(blob: Blob) {
-  let bytes = new Uint8Array(await blob.slice(0, IMAGE_DIMENSIONS_HEADER_BYTES).arrayBuffer());
+  const bytes = new Uint8Array(await blob.slice(0, IMAGE_DIMENSIONS_HEADER_BYTES).arrayBuffer());
   let size = readImageDimensions(bytes);
-  // Embedded images are already in memory, so metadata past the header window is cheap to scan.
-  if (!size && blob.size > bytes.length) {
-    bytes = new Uint8Array(await blob.arrayBuffer());
-    size = readImageDimensions(bytes);
-  }
+  // JPEG metadata can push the frame header past the window; embedded images are already in memory.
+  if (!size && blob.size > bytes.length && bytes[0] === 0xff && bytes[1] === 0xd8)
+    size = readImageDimensions(new Uint8Array(await blob.arrayBuffer()));
   if (!size && bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
     const view = new DataView(bytes.buffer);
     size =
