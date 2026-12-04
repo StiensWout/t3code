@@ -133,9 +133,18 @@ const make = Effect.gen(function* () {
   const normalizeWorkspaceRoot: WorkspacePaths["Service"]["normalizeWorkspaceRoot"] = Effect.fn(
     "WorkspacePaths.normalizeWorkspaceRoot",
   )(function* (workspaceRoot, options) {
-    const normalizedWorkspaceRoot = path.resolve(
-      expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
-    );
+    const home = yield* HostProcess.HomeDirectory;
+    const trimmedWorkspaceRoot = path.resolve(expandHomePath(workspaceRoot.trim(), home));
+    const literalWorkspaceRoot = path.resolve(expandHomePath(workspaceRoot, home));
+    // Whitespace is trimmed as a typing slip unless a folder with that exact name exists.
+    const normalizedWorkspaceRoot =
+      literalWorkspaceRoot !== trimmedWorkspaceRoot &&
+      (yield* fileSystem.stat(literalWorkspaceRoot).pipe(
+        Effect.map((stat) => stat.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      ))
+        ? literalWorkspaceRoot
+        : trimmedWorkspaceRoot;
     let workspaceStat = yield* statWorkspaceRoot(
       workspaceRoot,
       normalizedWorkspaceRoot,

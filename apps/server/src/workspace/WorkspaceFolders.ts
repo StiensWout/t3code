@@ -239,7 +239,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const path = yield* Path.Path;
   const { exists, realPath, classify, ownsHistory, childFolders } = yield* folderProbes;
   const root = path.resolve(
-    expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
+    expandHomePath(input.workspaceRoot, yield* HostProcess.HomeDirectory),
   );
   const names = (yield* fileSystem
     .readDirectory(root)
@@ -331,7 +331,7 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { realPath, ownsHistory } = yield* folderProbes;
-  const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
+  const root = path.resolve(expandHomePath(workspaceRoot, yield* HostProcess.HomeDirectory));
   const ignored = (
     parseT3ProjectFile(
       yield* fileSystem

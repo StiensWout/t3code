@@ -29,7 +29,7 @@ export const WorkspaceListFoldersResult = Schema.Struct({
 export type WorkspaceListFoldersResult = typeof WorkspaceListFoldersResult.Type;
 
 export const WorkspaceScanFoldersInput = Schema.Struct({
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: NonBlankString,
 });
 export type WorkspaceScanFoldersInput = typeof WorkspaceScanFoldersInput.Type;
 
@@ -45,7 +45,7 @@ export type WorkspaceScannedFolder = typeof WorkspaceScannedFolder.Type;
 
 export const WorkspaceScanFoldersResult = Schema.Struct({
   /** Resolved path of the scanned folder. */
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: NonBlankString,
   isGitRepository: Schema.Boolean,
   /** The `.code-workspace` file the listed folders came from, when one was read. */
   codeWorkspaceFile: Schema.NullOr(TrimmedNonEmptyString),

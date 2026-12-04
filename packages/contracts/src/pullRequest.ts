@@ -11,6 +11,7 @@ import {
   PositiveInt,
   ProjectId,
   ThreadId,
+  NonBlankString,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { SourceControlFailureReason, SourceControlProviderKind } from "./sourceControl.ts";
@@ -488,7 +489,7 @@ export const PullRequestRoutingResult = Schema.Struct({
   provider: SourceControlProviderKind,
   viewer: TrimmedNonEmptyString,
   projectTitle: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: NonBlankString,
 });
 export type PullRequestRoutingResult = typeof PullRequestRoutingResult.Type;
 
@@ -658,7 +659,7 @@ export const PullRequestDetail = Schema.Struct({
   viewerPermissions: PullRequestViewerPermissions,
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: NonBlankString,
   repository: TrimmedNonEmptyString,
   number: PositiveInt,
   title: TrimmedNonEmptyString,
