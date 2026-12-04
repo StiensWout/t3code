@@ -120,6 +120,38 @@ it("rejects oversized embedded images before decoding pixels and retains ordinar
   }
 });
 
+it("decodes an embedded JPEG whose metadata segments push its frame past the header window", async () => {
+  const { officeImageBitmap } = await import("./office/image-bitmap");
+  const canvas = new OffscreenCanvas(4, 5);
+  canvas.getContext("2d");
+  const jpeg = new Uint8Array(
+    await (await canvas.convertToBlob({ type: "image/jpeg" })).arrayBuffer(),
+  );
+  const metadata = new Uint8Array(65_537);
+  metadata.set([0xff, 0xe2, 0xff, 0xff]);
+  const lateHeader = (image: Uint8Array<ArrayBuffer>) =>
+    new Blob([
+      image.subarray(0, 2),
+      ...Array.from({ length: 5 }, () => metadata),
+      image.subarray(2),
+    ]);
+  const bitmap = await officeImageBitmap(lateHeader(jpeg)).catch(() => null);
+  expect(bitmap && [bitmap.width, bitmap.height]).toEqual([4, 5]);
+  bitmap?.close();
+
+  const oversized = jpeg.slice();
+  const frame = oversized.findIndex((byte, i) => byte === 0xff && oversized[i + 1] === 0xc0);
+  new DataView(oversized.buffer).setUint16(frame + 5, 12000);
+  new DataView(oversized.buffer).setUint16(frame + 7, 12000);
+  const decode = vi.spyOn(globalThis, "createImageBitmap");
+  try {
+    await expect(officeImageBitmap(lateHeader(oversized))).rejects.toThrow("pixel limit");
+    expect(decode).not.toHaveBeenCalled();
+  } finally {
+    decode.mockRestore();
+  }
+});
+
 it.each(["utf-16le", "utf-16be", "windows-1252"])(
   "preserves %s Office XML and safe hyperlink targets",
   async (encoding) => {
