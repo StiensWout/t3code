@@ -1230,6 +1230,59 @@ const preparationSettled = (threadId: ThreadId) =>
     return yield* threads.getThreadProjection(threadId);
   });
 
+it.effect(
+  "keeps the first message out of the project checkout when an empty worktree launch fails",
+  () => {
+    const harness = makeHarness({
+      createWorktree: () =>
+        Effect.fail(
+          new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git",
+            cwd: project.workspaceRoot,
+            detail: "The worktree directory could not be created.",
+            exitCode: 128,
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const setup = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const { threadId } = yield* launches.launch({
+        ...launchInput({
+          command: "command:launch:failed-empty-worktree",
+          thread: "thread:launch:failed-empty-worktree",
+          workspace: { type: "worktree", baseRef: "main" },
+        }),
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* setup.awaitWorkspaceRelease(threadId);
+      assert.equal((yield* setup.get(threadId))?.phase, "failed");
+      const sent = yield* threads
+        .sendToThread({
+          commandId: CommandId.make("command:launch:failed-empty-worktree:send"),
+          projectId,
+          threadId,
+          messageId: MessageId.make("message:launch:failed-empty-worktree"),
+          text: "Update the README in the new worktree",
+          attachments: [],
+          mode: "queue",
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(Effect.result);
+      const projection = yield* threads.getThreadProjection(threadId);
+      const startsWithoutWorktree =
+        projection.thread.worktreePath === null &&
+        projection.runs.some((run) => run.status === "starting");
+      assert.isFalse(startsWithoutWorktree);
+      assert.isTrue(Result.isFailure(sent));
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect.each([
   { prefix: "my-prefix", collision: null, expected: /^my-prefix\/[0-9a-f]{8}$/ },
   { prefix: "my-prefix", collision: "my-prefix", expected: /^my-prefix-[0-9a-f]{8}$/ },
