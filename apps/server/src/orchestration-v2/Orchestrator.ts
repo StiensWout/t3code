@@ -8472,6 +8472,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is still preparing its worktree. Send the message once its worktree is set up.`,
       });
     }
+    // That launch's failure is only in the setup tracker; a message now would run in the checkout.
+    const launchSetup =
+      activeRun === undefined &&
+      worktreeMissingRun === undefined &&
+      (dispatchMode.type === "queue_after_active" || dispatchMode.type === "start_immediately") &&
+      projection.thread.worktreePath === null
+        ? yield* worktreeSetupTracker.get(command.threadId)
+        : null;
+    if (launchSetup?.phase === "failed") {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} could not set up its worktree${launchSetup.error === null ? "" : `: ${launchSetup.error}`}. The message was not sent.`,
+      });
+    }
     // A steer whose run already ended still keeps its place in the queue.
     const steerFollowUpSource =
       command.steerFollowUpOfRunId === undefined
