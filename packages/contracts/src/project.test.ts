@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { ApplicationProjectCreatedPayload } from "./applicationEvent.ts";
 import { CommandId, ProjectId, ThreadId } from "./baseSchemas.ts";
 import { VcsStatusInput } from "./git.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
@@ -97,6 +98,14 @@ describe("project RPC errors", () => {
         untrackFolders: [folderPath],
       };
       expect(roundTrip(ProjectMutation, untrack)).toEqual(untrack);
+      const move = { ...untrack, untrackFolders: undefined, workspaceRoot: folderPath };
+      expect(roundTrip(ProjectMutation, move)).toEqual(move);
+      expect(roundTrip(ApplicationProjectCreatedPayload.fields.workspaceRoot, folderPath)).toBe(
+        folderPath,
+      );
+      expect(roundTrip(OrchestrationProjectShell.fields.workspaceRoot, folderPath)).toBe(
+        folderPath,
+      );
       for (const FileError of [ProjectReadFileError, ProjectWriteFileError]) {
         const error = new FileError({
           cwd,

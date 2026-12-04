@@ -40,6 +40,28 @@ it.layer(layerTest)("WorkspacePathsLive", (it) => {
         expect(stat.type).toBe("Directory");
       }),
     );
+    // On Windows a folder name cannot end in a space.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "trims edge whitespace unless a folder with the exact name exists",
+      () =>
+        Effect.gen(function* () {
+          const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir();
+          yield* fileSystem.makeDirectory(path.join(cwd, "notes"));
+          yield* fileSystem.makeDirectory(path.join(cwd, "notes "));
+
+          for (const [input, expected] of [
+            [path.join(cwd, "notes "), path.join(cwd, "notes ")],
+            [path.join(cwd, "notes"), path.join(cwd, "notes")],
+            [`${path.join(cwd, "notes")}  `, path.join(cwd, "notes")],
+            [` ${path.join(cwd, "notes")}`, path.join(cwd, "notes")],
+          ]) {
+            expect(yield* workspacePaths.normalizeWorkspaceRoot(input!)).toBe(expected);
+          }
+        }),
+    );
   });
 
   describe("resolveRelativePathWithinRoot", () => {
