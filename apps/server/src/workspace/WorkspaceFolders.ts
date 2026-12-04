@@ -238,9 +238,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { exists, realPath, classify, ownsHistory, childFolders } = yield* folderProbes;
-  const root = path.resolve(
-    expandHomePath(input.workspaceRoot, yield* HostProcess.HomeDirectory),
-  );
+  const root = path.resolve(expandHomePath(input.workspaceRoot, yield* HostProcess.HomeDirectory));
   const names = (yield* fileSystem
     .readDirectory(root)
     .pipe(
