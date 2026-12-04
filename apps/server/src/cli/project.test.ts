@@ -183,6 +183,31 @@ it.effect.each([
   }).pipe(Effect.provide(layerCliRuntime)),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "adds the literal workspace when its path ends in a space",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const baseDir = NodePath.join(cwd, "state");
+      const workspaceRoot = NodePath.join(cwd, "notes ");
+      yield* fs.makeDirectory(workspaceRoot);
+      yield* fs.makeDirectory(NodePath.join(cwd, "notes"));
+      yield* fs.makeDirectory(NodePath.join(cwd, "notes", "api", ".git"), { recursive: true });
+
+      yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]);
+
+      assert.deepEqual(
+        (yield* readProjects(baseDir)).projects.map((project) =>
+          NodePath.relative(cwd, project.workspaceRoot),
+        ),
+        ["notes "],
+      );
+      // Repositories in the unspaced sibling are not discovered as part of this project.
+      assert.deepEqual((yield* readProjects(baseDir)).projects[0]?.trackedFolders ?? [], []);
+    }).pipe(Effect.provide(layerCliRuntime)),
+);
+
 it.effect.each(["", "   "])(
   "refuses a blank project path (%j) instead of adding this folder",
   (path) =>
