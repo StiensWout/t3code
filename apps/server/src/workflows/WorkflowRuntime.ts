@@ -50,6 +50,8 @@ const RELOAD_SETTLE = "300 millis";
 const HELD_RETRY = "15 seconds";
 // A folder that could not be listed is looked at again, since no file event may follow.
 const LIST_RETRY = "30 seconds";
+// Starts that may run at once; a reload takes them all.
+const STARTS = 1024;
 // A leading dot is how a file is kept out: a draft being checked, an editor's swap file.
 // One name in the folder, never a path: the name is also the key a save and a removal go by.
 const DEFINITION_FILE = /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/;
@@ -350,7 +352,10 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const services = yield* Effect.context<R | Path.Path>();
 
   // One reload at a time, and callers during one wait for the engine that comes out of it.
-  const lock = yield* Semaphore.make(1);
+  // Starts share the lock, so a reload's check of unfinished runs cannot miss one just begun.
+  const lock = yield* Semaphore.make(STARTS);
+  const exclusive = lock.withPermits(STARTS);
+  const starting = lock.withPermits(1);
   let ready = Deferred.makeUnsafe<Workflows.Workflows["Service"]>();
   let engineScope: Scope.Closeable | undefined;
   let running: ReadonlyArray<WorkflowDefinition> = [];
@@ -624,7 +629,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     retrying = true;
     return Effect.suspend(() => {
       retrying = false;
-      return lock.withPermits(1)(reload());
+      return exclusive(reload());
     }).pipe(
       Effect.delay(LIST_RETRY),
       Effect.catchCause((cause) =>
@@ -635,7 +640,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   });
 
-  yield* lock.withPermits(1)(reload());
+  yield* exclusive(reload());
   // No file defines anything yet, though runs kept from before may still be read.
   if (!(yield* Deferred.isDone(ready))) yield* boot([]);
 
@@ -668,9 +673,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   yield* watchDirectoryPath(directory, watchFolder, Ref.getAndSet(directoryMissing, false)).pipe(
     Stream.debounce(RELOAD_SETTLE),
     Stream.runForEach(() =>
-      lock
-        .withPermits(1)(reload())
-        .pipe(
+      exclusive(reload()).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
           ),
@@ -682,7 +685,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   yield* Effect.sleep(HELD_RETRY).pipe(
     Effect.andThen(
       Effect.suspend(() =>
-        held.size > 0 || unstarted ? lock.withPermits(1)(reload()) : Effect.void,
+        held.size > 0 || unstarted ? exclusive(reload()) : Effect.void,
       ),
     ),
     Effect.catchCause((cause) =>
@@ -702,7 +705,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   const service = Workflows.Workflows.of({
     start: Effect.fn("Workflows.start")(function* (...input) {
-      return yield* (yield* current).start(...input);
+      return yield* starting(Effect.flatMap(current, (live) => live.start(...input)));
     }),
     signal: Effect.fn("Workflows.signal")(function* (...input) {
       return yield* (yield* current).signal(...input);
@@ -748,7 +751,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     unfinished: Effect.flatMap(current, (live) => live.unfinished),
     hooks: Effect.flatMap(current, (live) => live.hooks),
     deliver: Effect.fn("Workflows.deliver")(function* (...input) {
-      return yield* (yield* current).deliver(...input);
+      return yield* starting(Effect.flatMap(current, (live) => live.deliver(...input)));
     }),
     stored: Effect.fn("Workflows.stored")(function* (...input) {
       return yield* (yield* current).stored(...input);
@@ -878,10 +881,10 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           return { directory, single, files, problems: [...misnamed, ...between, ...gone], ...at };
         }),
         save: Effect.fn("WorkflowDefinitions.save")(function* (name, source) {
-          return yield* lock.withPermits(1)(save(name, source));
+          return yield* exclusive(save(name, source));
         }),
         remove: Effect.fn("WorkflowDefinitions.remove")(function* (name) {
-          return yield* lock.withPermits(1)(remove(name));
+          return yield* exclusive(remove(name));
         }),
       }),
     ),
