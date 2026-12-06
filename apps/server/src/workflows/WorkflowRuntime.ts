@@ -674,19 +674,17 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     Stream.debounce(RELOAD_SETTLE),
     Stream.runForEach(() =>
       exclusive(reload()).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
-          ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
         ),
+      ),
     ),
     Effect.forkIn(outer),
   );
 
   yield* Effect.sleep(HELD_RETRY).pipe(
     Effect.andThen(
-      Effect.suspend(() =>
-        held.size > 0 || unstarted ? exclusive(reload()) : Effect.void,
-      ),
+      Effect.suspend(() => (held.size > 0 || unstarted ? exclusive(reload()) : Effect.void)),
     ),
     Effect.catchCause((cause) =>
       Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
