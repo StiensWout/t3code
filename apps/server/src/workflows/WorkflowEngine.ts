@@ -80,6 +80,7 @@ import {
   WorkflowNotRegisteredError,
   WorkflowRunNotFoundError,
   Workflows,
+  WorkflowStartGate,
 } from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
@@ -135,6 +136,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const startGate = yield* Effect.serviceOption(WorkflowStartGate);
   // The engine reads its own tables as BigInts. The rest of the server's queries must not.
   const plain =
     <Args extends ReadonlyArray<unknown>, A, E>(call: (...args: Args) => Effect.Effect<A, E>) =>
@@ -387,6 +389,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }
       return { runId };
     },
+    // Scheduled, polled and hook starts come through here too, not only callers'.
+    (started) =>
+      Option.match(startGate, { onNone: () => started, onSome: (gate) => gate.starting(started) }),
   );
 
   const latestDefinitions = [...new Set(registered.map(([definition]) => definition.name))].map(

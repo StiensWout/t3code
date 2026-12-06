@@ -75,6 +75,15 @@ export type WorkflowError =
   | WorkflowInputError
   | WorkflowHookBusyError;
 
+/**
+ * Wraps every start of a run, so whoever swaps engines can hold new runs back while it checks
+ * which versions unfinished runs need. An engine without it starts freely.
+ */
+export class WorkflowStartGate extends Context.Service<
+  WorkflowStartGate,
+  { readonly starting: <A, E, R>(start: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> }
+>()("t3/workflows/Workflows/WorkflowStartGate") {}
+
 export class Workflows extends Context.Service<
   Workflows,
   {

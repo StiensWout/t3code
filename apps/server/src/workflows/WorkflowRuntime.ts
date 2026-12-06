@@ -52,6 +52,10 @@ const HELD_RETRY = "15 seconds";
 const LIST_RETRY = "30 seconds";
 // Starts that may run at once; a reload takes them all.
 const STARTS = 1024;
+// Set while a start holds its permit, so the engine's start inside it does not take a second.
+const StartHeld = Context.Reference<boolean>("t3/workflows/WorkflowRuntime/StartHeld", {
+  defaultValue: () => false,
+});
 // A leading dot is how a file is kept out: a draft being checked, an editor's swap file.
 // One name in the folder, never a path: the name is also the key a save and a removal go by.
 const DEFINITION_FILE = /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/;
@@ -355,7 +359,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   // Starts share the lock, so a reload's check of unfinished runs cannot miss one just begun.
   const lock = yield* Semaphore.make(STARTS);
   const exclusive = lock.withPermits(STARTS);
-  const starting = lock.withPermits(1);
+  const starting = <A, E, R>(start: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      if (yield* StartHeld) return yield* start;
+      return yield* lock.withPermits(1)(Effect.provideService(start, StartHeld, true));
+    });
+  const startGate = Layer.succeed(Workflows.WorkflowStartGate, { starting });
   let ready = Deferred.makeUnsafe<Workflows.Workflows["Service"]>();
   let engineScope: Scope.Closeable | undefined;
   let running: ReadonlyArray<WorkflowDefinition> = [];
@@ -423,7 +432,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     const layerEngine = yield* engine;
     imported = true;
     const built = yield* Effect.suspend(() =>
-      Layer.buildWithScope(layerEngine(definitions), scope),
+      Layer.buildWithScope(Layer.provide(layerEngine(definitions), startGate), scope),
     ).pipe(Effect.provideContext(services), Effect.exit);
     if (Exit.isFailure(built)) yield* Scope.close(scope, Exit.void);
     else engineScope = scope;
@@ -703,6 +712,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   const service = Workflows.Workflows.of({
     start: Effect.fn("Workflows.start")(function* (...input) {
+      // Gated before the engine is read, so a start waiting out a reload goes to the next engine.
       return yield* starting(Effect.flatMap(current, (live) => live.start(...input)));
     }),
     signal: Effect.fn("Workflows.signal")(function* (...input) {
