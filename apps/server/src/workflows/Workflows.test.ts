@@ -2608,6 +2608,66 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("cancelling an initial start prevents work after cleanup", () =>
+  Effect.gen(function* () {
+    const events: Array<string> = [];
+    const persisted = yield* Deferred.make<string>();
+    const release = yield* Deferred.make<void>();
+    const ran = yield* Deferred.make<void>();
+    let first = true;
+    // The row is visible while the initiating request is still waiting for its store write.
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) => ({
+        ...real,
+        runStarted: (run: Parameters<typeof real.runStarted>[0]) =>
+          Effect.tap(real.runStarted(run), () => {
+            if (!first) return Effect.void;
+            first = false;
+            return Effect.andThen(Deferred.succeed(persisted, run.runId), Deferred.await(release));
+          }),
+      })),
+    );
+    const made = workflow(
+      "made",
+      {
+        version: 1,
+        payload: Schema.Struct({}),
+        onEnd: () => Effect.sync(() => events.push("removed")),
+      },
+      () =>
+        step(
+          "make",
+          { returns: Schema.Void },
+          Effect.andThen(
+            Effect.sync(() => void events.push("made")),
+            Deferred.succeed(ran, undefined),
+          ),
+        ),
+    );
+    const { boot, clock } = yield* harness(store);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* clock.close;
+        yield* workflows.sweep;
+        const starting = yield* Effect.forkChild(
+          workflows.start("made", {}, { idempotencyKey: "made" }),
+        );
+        const runId = yield* Deferred.await(persisted);
+        yield* workflows.cancel(runId);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(starting);
+        yield* clock.open;
+        yield* Deferred.await(ran).pipe(Effect.timeoutOption("5 seconds"));
+        expect((yield* workflows.get(runId)).run.status).toBe("cancelled");
+        expect(events).toEqual(["removed"]);
+      }).pipe(Effect.ensuring(clock.open)),
+      [made],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a pull request opened behind hundreds of recently updated ones still starts a run", () =>
   Effect.gen(function* () {
     const { boot, forge } = yield* harness();
