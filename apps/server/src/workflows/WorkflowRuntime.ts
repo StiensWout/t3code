@@ -360,10 +360,9 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const lock = yield* Semaphore.make(STARTS);
   const exclusive = lock.withPermits(STARTS);
   const starting = <A, E, R>(start: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      if (yield* StartHeld) return yield* start;
-      return yield* lock.withPermits(1)(Effect.provideService(start, StartHeld, true));
-    });
+    Effect.flatMap(Effect.service(StartHeld), (held) =>
+      held ? start : lock.withPermits(1)(Effect.provideService(start, StartHeld, true)),
+    );
   const startGate = Layer.succeed(Workflows.WorkflowStartGate, { starting });
   let ready = Deferred.makeUnsafe<Workflows.Workflows["Service"]>();
   let engineScope: Scope.Closeable | undefined;
