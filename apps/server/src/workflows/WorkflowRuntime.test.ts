@@ -14,6 +14,7 @@ import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { expect } from "vite-plus/test";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
@@ -55,6 +56,7 @@ const setup = Effect.fn("setup")(function* (
   engine?: (definitions: ReadonlyArray<WorkflowDefinition>) => Layer.Layer<Workflows.Workflows>,
   agents?: WorkflowAgents["Service"],
   store?: typeof WorkflowStore.layer,
+  sharedDatabase = false,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -77,6 +79,9 @@ const setup = Effect.fn("setup")(function* (
     database,
   );
   const folder = { path: directory, info: yield* fileSystem.stat(directory) };
+  const activeDatabase = sharedDatabase
+    ? Layer.succeedContext(yield* Layer.build(database))
+    : database;
   const made = WorkflowRuntime.make(
     Effect.succeed(
       (definitions: ReadonlyArray<WorkflowDefinition>) =>
@@ -87,7 +92,7 @@ const setup = Effect.fn("setup")(function* (
               ? Layer.mock(WorkflowAgents)({})
               : Layer.succeed(WorkflowAgents, agents),
           ),
-          Layer.provide(database),
+          Layer.provide(activeDatabase),
           Layer.provide(NodeCrypto.layer),
         ),
     ),
@@ -366,6 +371,62 @@ it.live("a file loads again with the current version of the helpers it imports",
       { concurrency: "unbounded" },
     );
     assert.equal(stdout.trim(), "[[1],[2]]", stderr);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a workflow started during a reload keeps the version its run needs", () =>
+  Effect.gen(function* () {
+    const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
+    const checked = yield* Deferred.make<void>();
+    const proceed = yield* Deferred.make<void>();
+    let checking = false;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) => ({
+        ...real,
+        unfinished: Effect.gen(function* () {
+          const runs = yield* real.unfinished;
+          if (checking) {
+            checking = false;
+            yield* Deferred.succeed(checked, undefined);
+            yield* Deferred.await(proceed);
+          }
+          return runs;
+        }),
+      })),
+    );
+    const { fileSystem, at, runtime } = yield* setup(
+      (fileSystem) => ({ ...fileSystem, watch: () => Stream.fromQueue(changed) }),
+      undefined,
+      undefined,
+      store,
+      true,
+    );
+    yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const before = (yield* definitions.read).revision;
+      checking = true;
+      yield* fileSystem.writeFileString(at("hold.ts"), greet("hello"));
+      yield* Queue.offer(changed, { _tag: "Update", path: at("hold.ts") });
+      yield* Deferred.await(checked);
+      const starting = yield* workflows
+        .start("hold", {}, { idempotencyKey: "during-reload" })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Workflows.wholeLists(workflows.watch).pipe(
+        Stream.filter((snapshot) => (snapshot.definition?.revision ?? 0) > before),
+        Stream.runHead,
+      );
+      yield* Fiber.await(starting);
+      expect(
+        (yield* workflows.list()).filter((run) => run.endedAt === null && run.retired),
+      ).toEqual([]);
+    }).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
