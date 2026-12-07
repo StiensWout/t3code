@@ -5434,9 +5434,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.unsettle": {
           const alreadyPinnedActive = thread.settledOverride === "active";
+          // A settle undone with no Active anchor never pinned the thread, so it follows settings again.
+          const followsSettings = !alreadyPinnedActive && restoredUnsettledAt === null;
           return {
             ...thread,
-            settledOverride: "active",
+            settledOverride: followsSettings ? null : "active",
             settledAt: null,
             unsettledAt: alreadyPinnedActive
               ? (thread.unsettledAt ?? null)

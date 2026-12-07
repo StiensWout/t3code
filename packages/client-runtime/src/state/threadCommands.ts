@@ -662,7 +662,11 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsettle: triage.cancelQueued(
       optimistic.wrap(commands.unsettle, (thread, input, now) => ({
         ...thread,
-        settledOverride: input.reason === "user" ? "active" : null,
+        settledOverride:
+          input.reason === "user" &&
+          (thread.settledOverride === "active" || input.restoreUnsettledAt !== null)
+            ? "active"
+            : null,
         settledAt: null,
         unsettledAt:
           thread.settledOverride === "active"
