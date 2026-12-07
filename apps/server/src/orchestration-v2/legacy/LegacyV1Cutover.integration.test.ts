@@ -119,6 +119,7 @@ const seedV1Database = (fixturePath: string, workspace: string) =>
           VALUES (${id}, ${name})
         `;
       }
+      yield* runMigrations({ toMigrationInclusive: 52 });
 
       yield* sql`
         INSERT INTO projection_projects (
@@ -275,20 +276,19 @@ const seedV1Database = (fixturePath: string, workspace: string) =>
         pinnedAt: "2026-01-03T00:00:00.000Z",
         pinOrderKey: "a0",
       });
+      // V1 saved the prompt before checking whether the conversation could be compacted.
       yield* insertMessage({
         messageId: "message:cutover:pinned:1",
         threadId: PINNED_THREAD,
         role: "user",
-        text: "Pinned question",
+        text: "/compact",
         createdAt: "2026-01-01T03:00:00.000Z",
       });
-      yield* insertMessage({
-        messageId: "message:cutover:pinned:2",
-        threadId: PINNED_THREAD,
-        role: "assistant",
-        text: "Pinned answer",
-        createdAt: "2026-01-02T03:00:00.000Z",
-      });
+      yield* sql`
+        UPDATE projection_threads
+        SET title_state_json = '{"source":"manual","version":"command:cutover:rename","needsRefinement":false}'
+        WHERE thread_id = ${PINNED_THREAD}
+      `;
 
       yield* insertThread({
         threadId: SNOOZED_THREAD,
@@ -763,7 +763,7 @@ describe("orchestration v2 legacy v1 cutover", () => {
             const shellImport = yield* importer.reconcileShells;
             assert.deepStrictEqual(shellImport, {
               importedThreadCount: ALL_THREADS.length,
-              importedMessageCount: 14,
+              importedMessageCount: 13,
             });
 
             assert.deepStrictEqual(yield* importer.reconcileShells, {
@@ -866,6 +866,22 @@ describe("orchestration v2 legacy v1 cutover", () => {
             const pinned = yield* projections.getThreadProjection(ThreadId.make(PINNED_THREAD));
             assert.isNotNull(pinned.thread.pinnedAt);
             assert.equal(pinned.thread.pinOrderKey, "a0");
+            assert.equal(pinned.thread.title, "Pinned conversation");
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("command:cutover:first-prompt"),
+              threadId: pinned.thread.id,
+              messageId: MessageId.make("message:cutover:first-prompt"),
+              text: "Review the release notes",
+              titleSeed: "Review the release notes",
+              attachments: [],
+              dispatchMode: { type: "defer_start" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const afterFirstPrompt = yield* projections.getThreadProjection(pinned.thread.id);
+            assert.equal(afterFirstPrompt.thread.title, "Pinned conversation");
             const snoozed = yield* projections.getThreadProjection(ThreadId.make(SNOOZED_THREAD));
             assert.equal(
               snoozed.thread.snoozedUntil?.toString(),
