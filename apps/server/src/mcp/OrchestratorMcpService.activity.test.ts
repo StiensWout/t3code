@@ -1,10 +1,13 @@
+import * as NodeURL from "node:url";
 import {
   EnvironmentId,
   NodeId,
   type OrchestratorMcpThreadReadResult,
+  type OrchestrationV2Command,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunAttemptId,
   RunId,
@@ -13,11 +16,21 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import {
+  decodeProviderReplayNdjson,
+  materializeReplayTranscriptWorkspace,
+} from "@t3tools/provider-testing/replayTranscript";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
+import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "vite-plus/test";
@@ -32,6 +45,17 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import { layerWithRegistry } from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { threadRollbackInput } from "../orchestration-v2/testkit/fixtures/thread_rollback/input.ts";
+import {
+  CODEX_MODEL_SELECTION,
+  materializeFixtureInput,
+  THREAD_ROLLBACK_AFTER_PROMPT,
+  THREAD_ROLLBACK_SECOND_PROMPT,
+} from "../orchestration-v2/testkit/fixtures/shared.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -660,6 +684,126 @@ it("readThread returns the newest items that fit the response budget", async () 
     expect(linked.earlierPosition).toBe(linked.items[0]?.position);
     expect(linked.hasMore).toBe(false);
   }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("readThread does not mix a rewound prompt with the replacement turn's reply", async () => {
+  await Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("mcp-thread-read-rewind");
+    const fs = yield* FileSystem.FileSystem;
+    const raw = yield* fs.readFileString(
+      NodeURL.fileURLToPath(
+        new URL(
+          "../orchestration-v2/testkit/fixtures/thread_rollback/codex_transcript.ndjson",
+          import.meta.url,
+        ),
+      ),
+    );
+    const recorded = yield* decodeProviderReplayNdjson(raw);
+    const transcript = yield* CodexOrchestratorReplayHarness.decodeTranscript(
+      materializeReplayTranscriptWorkspace(
+        { ...recorded, entries: recorded.entries.filter((entry) => entry.type !== "runtime_exit") },
+        cwd,
+      ),
+    );
+    const fixture = yield* materializeFixtureInput({
+      scenario: "thread_rollback",
+      fixtureInput: threadRollbackInput(),
+      driver: ProviderDriverKind.make("codex"),
+      modelSelection: CODEX_MODEL_SELECTION,
+    });
+    const [create, first, second, rewind, replacement] = fixture.commands;
+    const threadId = fixture.projectionThreadIds[0]!;
+    const layerRegistry =
+      CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(transcript);
+    const layerDatabase = SqlitePersistence.layerMemory;
+    const layerOrchestration = layerWithRegistry(
+      { name: "thread_rollback", runtimePolicyOverride: { cwd } },
+      layerRegistry,
+      { databaseLayer: layerDatabase },
+    );
+    const layerSettings = ServerSettings.layerTest();
+    const layerThreads = ThreadManagementService.layer.pipe(
+      Layer.provideMerge(layerOrchestration),
+      Layer.provide(layerSettings),
+      Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+    );
+    const layer = layerOrchestratorService.pipe(
+      Layer.provideMerge(layerThreads),
+      Layer.provide(
+        Layer.mergeAll(
+          layerSettings,
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const scope: McpInvocationContext.McpInvocationScope = {
+        ...makeScope(),
+        thread: undefined,
+        client: { sessionId: "thread-reader", label: "MCP client", access: "read-only" },
+      };
+      const send = (command: OrchestrationV2Command, ordinal: number) =>
+        Effect.gen(function* () {
+          const { sequence } = yield* orchestrator.dispatch(command);
+          yield* orchestrator.streamStoredEventsFrom({ threadId, afterSequence: sequence }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "checkpoint.captured" && event.payload.appRunOrdinal === ordinal,
+            ),
+            Stream.runHead,
+          );
+        });
+      yield* orchestrator.dispatch(create!);
+      yield* send(first!, 1);
+      yield* send(second!, 2);
+
+      const page = yield* service.readThread(scope, { threadId, afterPosition: -1, limit: 3 });
+      const originalPrompt = page.items.at(-1);
+      expect(originalPrompt?.text).toBe(THREAD_ROLLBACK_SECOND_PROMPT);
+      expect(page.hasMore).toBe(true);
+
+      const { sequence } = yield* orchestrator.dispatch(rewind!);
+      yield* orchestrator.streamStoredEventsFrom({ threadId, afterSequence: sequence }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status === "rolled_back",
+        ),
+        Stream.runHead,
+      );
+      yield* send(replacement!, 3);
+
+      const current = yield* service.readThread(scope, { threadId, afterPosition: -1 });
+      expect(current.items.at(-2)?.text).toBe(THREAD_ROLLBACK_AFTER_PROMPT);
+      expect(current.items.at(-1)?.type).toBe("assistant_message");
+      const continuation = yield* service
+        .readThread(scope, {
+          threadId,
+          afterPosition: page.nextPosition!,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(continuation)) return;
+      const [reply, ...rest] = continuation.success.items;
+      if (
+        reply?.type === "assistant_message" &&
+        reply.runId === originalPrompt?.runId &&
+        rest.length === 0
+      )
+        return;
+      expect(continuation.success.items.map((item) => item.text)).toContain(
+        THREAD_ROLLBACK_AFTER_PROMPT,
+      );
+    }).pipe(Effect.provide(layer));
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, IdAllocator.layer)),
+    Effect.scoped,
+    Effect.runPromise,
+  );
 });
 
 it("readThread keeps an activity page within an MCP client's output limit and pages the rest", async () => {
