@@ -63,6 +63,7 @@ interface LegacyThreadRow {
   readonly branch_pull_request_json: string | null;
   readonly active_order_key: string | null;
   readonly deleted_at: string | null;
+  readonly title_state_json: string | null;
 }
 
 interface LegacyRepairRow extends LegacyThreadRow {
@@ -169,6 +170,15 @@ function branchPullRequestFor(row: LegacyThreadRow) {
   return Option.getOrNull(decodeLinkedPullRequest(parseJson(row.branch_pull_request_json)));
 }
 
+// V1 recorded a user's rename as a manual title source.
+function titleRenamedFor(row: LegacyThreadRow) {
+  if (row.title_state_json === null) return false;
+  const state = parseJson(row.title_state_json);
+  return (
+    typeof state === "object" && state !== null && "source" in state && state.source === "manual"
+  );
+}
+
 function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] {
   return value === "approval-required" ||
     value === "auto-accept-edits" ||
@@ -220,6 +230,7 @@ function importedThread(row: LegacyThreadRow, importedAt: DateTime.Utc): Orchest
     id: threadId,
     projectId: ProjectId.make(row.project_id),
     title: row.title.trim() === "" ? "Untitled thread" : row.title,
+    ...(titleRenamedFor(row) ? { titleRenamed: true } : {}),
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: runtimeModeFor(row.runtime_mode),
@@ -467,6 +478,7 @@ const make = Effect.gen(function* () {
         thread.branch_pull_request_json,
         thread.active_order_key,
         thread.deleted_at,
+        thread.title_state_json,
         projection.payload_json
       FROM orchestration_v2_legacy_imports AS legacy_import
       INNER JOIN projection_threads AS thread
@@ -482,6 +494,11 @@ const make = Effect.gen(function* () {
          OR json_type(projection.payload_json, '$.pullRequests') IS NULL
          OR json_type(projection.payload_json, '$.branchPullRequest') IS NULL
          OR json_type(projection.payload_json, '$.activeOrderKey') IS NULL
+         OR (
+           json_type(projection.payload_json, '$.titleRenamed') IS NULL
+           AND json_valid(thread.title_state_json)
+           AND json_extract(thread.title_state_json, '$.source') = 'manual'
+         )
       ORDER BY thread.created_at ASC, thread.thread_id ASC
     `.pipe(NodeSqliteClient.readOnly);
     let repairedThreadCount = 0;
@@ -526,6 +543,9 @@ const make = Effect.gen(function* () {
             : current.branchPullRequest,
         activeOrderKey:
           current.activeOrderKey === undefined ? legacy.activeOrderKey : current.activeOrderKey,
+        ...(current.titleRenamed === undefined && legacy.titleRenamed === true
+          ? { titleRenamed: true }
+          : {}),
       };
       // Later schema additions can require another repair for the same thread.
       const repairId = yield* randomUuidV4;
@@ -570,7 +590,8 @@ const make = Effect.gen(function* () {
         thread.linked_pull_request_json,
         thread.branch_pull_request_json,
         thread.active_order_key,
-        thread.deleted_at
+        thread.deleted_at,
+        thread.title_state_json
       FROM projection_threads AS thread
       WHERE NOT EXISTS (
         SELECT 1
