@@ -1049,15 +1049,16 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         seenTerminals.add(turn.nativeId);
         const completedAt = yield* DateTime.now;
         for (const item of turn.items.values()) {
+          const running = itemStatus(item) === "running";
           if (
             (item.kind === "subagent" || item.kind === "workflow") &&
-            item.status === "inProgress" &&
+            running &&
             status === "completed" &&
             disposition === "reusable"
           )
             continue;
-          if (turn.dirty.has(item.itemId) || item.status === "inProgress")
-            yield* publishItem(turn, item, item.status === "inProgress" ? status : undefined);
+          if (turn.dirty.has(item.itemId) || running)
+            yield* publishItem(turn, item, running ? status : undefined);
         }
         turn.dirty.clear();
         // A failed turn has its own failure row; its retry rows only record that retrying stopped.
