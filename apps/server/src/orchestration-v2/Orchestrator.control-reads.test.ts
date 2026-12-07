@@ -45,6 +45,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 declare module "node:sqlite" {
@@ -1948,7 +1949,10 @@ it.effect.each([false])("rejects thread.create for an existing id (deleted: %s)"
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("starts, finishes and follows up a task without reading the parent's history", () =>
+// Node 24 has no StatementSync.stat; the repo's pinned Node 26 runs this.
+const itVm = it.effect.skipIf(!("stat" in NodeSqlite.StatementSync.prototype));
+
+itVm("starts, finishes and follows up a task without reading the parent's history", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -2311,11 +2315,61 @@ it.effect("explicit settle clears snooze atomically and stays idempotent after r
         reason: "user",
         restoreUnsettledAt,
       });
-      assert.deepInclude(yield* projections.getThreadShell(threadId), {
-        ...active,
-        unsettledAt: restoreUnsettledAt === null ? null : now,
-      });
+      assert.deepInclude(
+        yield* projections.getThreadShell(threadId),
+        restoreUnsettledAt === null
+          ? { ...active, settledOverride: null, unsettledAt: null }
+          : { ...active, unsettledAt: now },
+      );
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("allows an idle thread to auto-settle after undoing a manual settle", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:undo-before-auto-settle");
+    const createdAt = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-before-undo"),
+      threadId,
+      projectId: ProjectId.make("project:undo-before-auto-settle"),
+      title: "Idle thread",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "mobile",
+    });
+    const before = yield* projections.getThreadShell(threadId);
+    assert.ok(before);
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle-before-undo"),
+      threadId,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.unsettle",
+      commandId: CommandId.make("undo-manual-settle"),
+      threadId,
+      reason: "user",
+      restoreUnsettledAt:
+        before.unsettledAt == null ? null : DateTime.formatIso(before.unsettledAt),
+    });
+    const after = yield* projections.getThreadShell(threadId);
+    assert.ok(after);
+    const due = resolveAutoSettlementAt({
+      thread: { ...after, latestResumingMessageAt: null },
+      pullRequest: null,
+      nowMs: DateTime.toEpochMillis(DateTime.add(createdAt, { days: 8 })),
+      autoSettleAfterDays: 7,
+      autoSettleOnMerge: false,
+    });
+    assert.deepEqual(due, createdAt);
   }).pipe(Effect.provide(layerTest)),
 );
 
