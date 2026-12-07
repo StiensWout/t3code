@@ -1405,11 +1405,11 @@ describe("MuseAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
-  it.effect("opens a prompt-and-result child thread for a native subagent", () =>
+  it.effect("keeps a native subagent completed when its parent is stopped", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeMuse();
       const harness = yield* makeHarness(fake);
-      const { nativeId } = yield* startConversation(harness, fake);
+      const { nativeId, providerTurn } = yield* startConversation(harness, fake);
       yield* fake.emit("item/started", {
         turnId: nativeId,
         item: {
@@ -1452,9 +1452,21 @@ describe("MuseAdapterV2", () => {
         (event) => event.message.threadId === childThreadId && event.message.role === "assistant",
       );
       assert.strictEqual(result.message.text, "All done");
-      yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
+      const interrupt = yield* harness.runtime
+        .interruptTurn({ providerThread: harness.providerThread, providerTurnId: providerTurn.id })
+        .pipe(Effect.forkScoped);
+      yield* fake.takeCall("turn/interrupt");
+      yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "cancelled" });
+      yield* Fiber.join(interrupt);
       const terminal = yield* harness.takeEvent("turn.terminal");
-      assert.strictEqual(terminal.status, "completed");
+      assert.strictEqual(terminal.status, "interrupted");
+      const row = harness.allEvents.findLast(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "subagent",
+      );
+      assert.strictEqual(
+        row?.type === "turn_item.updated" ? row.turnItem.status : null,
+        "completed",
+      );
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
