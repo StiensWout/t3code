@@ -22,6 +22,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -221,8 +222,18 @@ const make = Effect.gen(function* () {
     ) {
       return unsupported("version", peer.link.label);
     }
+    // Asking renews the link's session there, and the peer says when it now ends.
+    const renewingClient = HttpClient.tap(httpClient, (response) => {
+      const renewed = Option.flatMap(
+        Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
+        DateTime.make,
+      );
+      return Option.isSome(renewed)
+        ? links.recordExpiry(environmentId, renewed.value)
+        : Effect.void;
+    });
     const api = yield* HttpApiClient.make(ClientPairingApi, { baseUrl: peer.url }).pipe(
-      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.provideService(HttpClient.HttpClient, renewingClient),
     );
     return yield* api.peerLink
       .clientPairing({

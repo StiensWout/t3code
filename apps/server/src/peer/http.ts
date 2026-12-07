@@ -4,12 +4,14 @@ import {
   EnvironmentHttpInternalServerError,
   EnvironmentHttpUnauthorizedError,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 
 // The response is a credential.
@@ -51,6 +53,19 @@ export const layer = HttpApiBuilder.group(
                 }),
           ),
         );
+        const linkExpiresAt = caller.linkExpiresAt;
+        if (linkExpiresAt !== undefined) {
+          // Authenticating renewed the link's session; the linking side keeps when it now ends.
+          yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+            Effect.succeed(
+              HttpServerResponse.setHeader(
+                response,
+                McpInvocationContext.LINK_EXPIRES_AT_HEADER,
+                DateTime.formatIso(linkExpiresAt),
+              ),
+            ),
+          );
+        }
         return yield* issuer.issue(caller, args.payload).pipe(
           Effect.catchTags({
             PeerClientPairingRefused: (error) =>
