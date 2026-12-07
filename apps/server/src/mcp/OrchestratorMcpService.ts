@@ -3870,7 +3870,7 @@ const make = Effect.gen(function* () {
         yield* Clock.currentTimeMillis,
         input.afterPosition === undefined &&
           input.itemId === undefined &&
-          (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
+          (input.beforePosition === undefined || !timeline.hasMore),
       );
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)

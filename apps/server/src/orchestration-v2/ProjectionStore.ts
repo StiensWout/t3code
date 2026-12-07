@@ -8904,26 +8904,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
           }),
       );
+      /** Counts the rows, hidden or not, that sort before the given ordinal and item id. */
+      const rowsBefore = (ordinal: number, itemId = "") =>
+        sql<{ count: number }>`
+          SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND (ordinal, turn_item_id) < (${ordinal}, ${itemId})`.pipe(
+          Effect.map((rows) => rows[0]?.count ?? 0),
+        );
       /** Counts the visible rows that sort before the given ordinal and item id. */
       const visibleBefore = Effect.fn("ProjectionStore.countVisibleTimelineRows")(function* (
         ordinal: number,
         itemId = "",
       ) {
-        const rows = yield* sql<{ count: number }>`
-          SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = ${threadId} AND (ordinal, turn_item_id) < (${ordinal}, ${itemId})`;
+        const count = yield* rowsBefore(ordinal, itemId);
         const hiddenBefore = hidden.filter(
           (row) =>
             row.ordinal < ordinal ||
             (row.ordinal === ordinal &&
               Buffer.compare(Buffer.from(row.turn_item_id), Buffer.from(itemId)) < 0),
         );
-        return (rows[0]?.count ?? 0) - hiddenBefore.length;
+        return count - hiddenBefore.length;
       });
       return {
         records,
         isVisible,
         hidden,
+        rowsBefore,
         visibleBefore,
         read: (where: Statement.Fragment, limit?: Statement.Fragment, order?: "ASC" | "DESC") =>
           readTimelineWindow(threadId, includePersistentOutput, where, limit, order),
@@ -10020,7 +10026,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     /**
      * The rows `getTimelinePage` matches, cut after the first `limit + 1`, with their positions
-     * in the full visible index. Reads only the rows from the start position to the page end.
+     * in the thread's stored order. Reads only the rows from the start position to the page end.
      */
     const matchLocalTimelineRows = Effect.fn("ProjectionStore.matchLocalTimelineRows")(function* (
       local: LocalTimeline,
@@ -10034,48 +10040,46 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         );
         const matching = yield* Effect.forEach(found, (item) =>
           local
-            .visibleBefore(item.ordinal, item.id)
+            .rowsBefore(item.ordinal, item.id)
             .pipe(Effect.map((position) => ({ ...localTimelineRow(item), position }))),
         );
         return { matching, totalItems, hasEarlier: false };
       }
       const afterPosition = options.afterPosition ?? -1;
       const firstPosition = Math.max(afterPosition + 1, 0);
-      // The row at this raw offset sorts at or before the first wanted row: hidden rows only
-      // push visible rows to later offsets.
       const starts = yield* sql<{ ordinal: number }>`
         SELECT ordinal FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${threadId}
         ORDER BY ordinal ASC, turn_item_id ASC LIMIT 1 OFFSET ${firstPosition}`;
       const start = starts[0]?.ordinal;
       if (start === undefined) return { matching: [], totalItems, hasEarlier: false };
-      const base = yield* local.visibleBefore(start);
+      const rawBase = yield* local.rowsBefore(start);
+      const base = rawBase - local.hidden.filter((row) => row.ordinal < start).length;
       const hiddenAfter = local.hidden.filter((row) => row.ordinal >= start).length;
       const messagesOnly = options.view !== "activity";
-      const candidates = (yield* local.read(
+      const read = yield* local.read(
         messagesOnly
           ? sql`AND item.ordinal >= ${start}
               AND item.type IN ('user_message', 'assistant_message', 'proposed_plan')`
           : sql`AND item.ordinal >= ${start}`,
-        sql`LIMIT ${firstPosition - base + Math.min(options.limit, totalItems) + 1 + hiddenAfter}`,
-      )).filter(local.isVisible);
+        sql`LIMIT ${firstPosition - rawBase + Math.min(options.limit, totalItems) + 1 + hiddenAfter}`,
+      );
       const positions = new Map<string, number>();
-      const last = candidates.at(-1);
+      const last = read.at(-1);
       if (messagesOnly && last !== undefined) {
-        const hiddenIds = new Set(local.hidden.map((row) => row.turn_item_id));
         const span = yield* sql<{ turn_item_id: string }>`
           SELECT turn_item_id FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId} AND ordinal >= ${start} AND ordinal <= ${last.ordinal}
           ORDER BY ordinal ASC, turn_item_id ASC`;
-        for (const row of span) {
-          if (!hiddenIds.has(row.turn_item_id))
-            positions.set(row.turn_item_id, base + positions.size);
-        }
+        for (const [offset, row] of span.entries())
+          positions.set(row.turn_item_id, rawBase + offset);
       }
-      const rows = candidates.map((item, offset) => ({
-        ...localTimelineRow(item),
-        position: messagesOnly ? (positions.get(item.id) ?? -1) : base + offset,
-      }));
+      const rows = read
+        .map((item, offset) => ({
+          ...localTimelineRow(item),
+          position: messagesOnly ? (positions.get(item.id) ?? -1) : rawBase + offset,
+        }))
+        .filter((row) => local.isVisible(row.item));
       const matching = rows.filter((row) => row.position > afterPosition);
       // At most `hidden.length` of the first matches before the start are hidden.
       const hasEarlier =
@@ -10101,7 +10105,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const totals = yield* sql<{ count: number }>`
         SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${local.records.thread.id}`;
-      const totalItems = (totals[0]?.count ?? 0) - local.hidden.length;
+      const storedItems = totals[0]?.count ?? 0;
+      const totalItems = storedItems - local.hidden.length;
       if (options.beforePosition === undefined || options.itemId !== undefined) {
         const { matching, hasEarlier } = yield* matchLocalTimelineRows(local, options, totalItems);
         return {
@@ -10112,7 +10117,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         };
       }
       const afterPosition = options.afterPosition ?? -1;
-      const end = Math.min(options.beforePosition, totalItems);
+      const end = Math.min(options.beforePosition, storedItems);
       let span = Math.max(options.limit, 1);
       while (true) {
         // The `span` positions before `end` hold at most `span` matches, so a forward read of
@@ -10167,8 +10172,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         (row) => `${row.thread_id}:${row.turn_item_id}`,
                       ),
                     );
+              // Own rows keep their place in the stored order, hidden ones included, so a
+              // rewind or a held prompt never renumbers rows a reader already paged past.
+              const storedOffsets = new Map(
+                index.local.map((row, offset) => [row.sourceItemId, offset]),
+              );
+              const inherited = index.visible.filter((row) => row.visibility !== "local").length;
               const inView = index.visible
-                .map((row, position) => ({ ...row, position }))
+                .map((row, position) => ({
+                  ...row,
+                  position:
+                    row.visibility === "local"
+                      ? inherited + (storedOffsets.get(row.sourceItemId) ?? position)
+                      : position,
+                }))
                 .filter((row) =>
                   options.itemId === undefined
                     ? options.view === "activity" ||
