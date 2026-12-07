@@ -158,6 +158,36 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "minting a code through a full-access link keeps it usable past its original expiry",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveBox();
+        const a = yield* makeLaptop;
+        yield* linkTo(a.links, b, "full-access");
+        const linkToken = yield* linkTokenOf(a);
+        const pairing = Effect.gen(function* () {
+          const phone = yield* a.client(AuthStandardClientScopes);
+          return yield* a.pairing.requestForLink(
+            { environmentId: box.environmentId, access: "auto" },
+            phone,
+          );
+        });
+        yield* TestClock.adjust("29 days");
+        expect(yield* pairing).toMatchObject({ type: "credential" });
+
+        yield* TestClock.adjust("2 days");
+        const next = yield* pairing.pipe(
+          Effect.map((issued) => issued.type),
+          Effect.catchTags({ PeerLinkError: (error) => Effect.succeed(error.reason) }),
+        );
+        expect(yield* askBox(b, linkToken)).toBe(200);
+        expect(next).toBe("credential");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect.each(["auto"] as const)(
   "a %s link cannot pair a client, even when the linking environment is bypassed",
   (access: AuthMcpClientAccess) =>
