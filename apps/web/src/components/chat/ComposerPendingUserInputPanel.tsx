@@ -20,7 +20,6 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Kbd } from "../ui/kbd";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { isEditableFocused } from "~/lib/editableFocus";
-import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import ChatMarkdown from "../ChatMarkdown";
 
@@ -99,6 +98,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const canRespond = prompt.responseCapability !== "not_resumable";
   const responseDisabled = disabled || isResponding || !canRespond;
   const autoAdvanceTimerRef = useRef<number | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const advance = useStableCallback(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
     questionId: string;
@@ -162,7 +162,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     activeQuestion && !responseDisabled && !isCollapsed && !backgroundThread
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
-  const answerBoxFocused = useSyncExternalStore(subscribeToDocumentFocus, isAnswerBoxFocused);
+  const answerBoxFocused = useSyncExternalStore(subscribeToDocumentFocus, () =>
+    isAnswerBoxElement(document.activeElement, rootRef.current),
+  );
   const shortcutBadgePrefix =
     shortcutOptionCount > 0 && answerBoxFocused
       ? isMacPlatform(navigator.platform)
@@ -176,10 +178,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     const handler = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const target = event.target;
-      if (isInSideChatPane(target)) return;
+      // The main chat and each side chat answer only keys pressed in their own pane.
+      if (target instanceof Element && sideChatPaneOf(target) !== sideChatPaneOf(rootRef.current))
+        return;
       // Focus starts in the answer box, where a bare digit types, so a modifier selects there.
       let digit: number;
-      if (isComposerEditorElement(target)) {
+      if (isAnswerBoxElement(target, rootRef.current)) {
         digit = answerBoxShortcutDigit(event);
       } else {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -224,6 +228,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 
   return (
     <Collapsible
+      ref={rootRef}
       dir={promptDirection}
       open={!isCollapsed}
       data-pending-user-input-options={shortcutOptionCount > 0 ? shortcutOptionCount : undefined}
@@ -400,10 +405,14 @@ function OptionRadio({ checked }: { checked: boolean }) {
   );
 }
 
-function isComposerEditorElement(target: EventTarget | null): boolean {
+function sideChatPaneOf(element: Element | null): Element | null {
+  return element?.closest("[data-side-chat-pane]") ?? null;
+}
+
+function isAnswerBoxElement(target: EventTarget | null, panel: Element | null): boolean {
   return (
     target instanceof Element &&
-    !isInSideChatPane(target) &&
+    sideChatPaneOf(target) === sideChatPaneOf(panel) &&
     target.closest('[data-testid="composer-editor"]') !== null
   );
 }
@@ -415,10 +424,6 @@ function subscribeToDocumentFocus(onChange: () => void) {
     document.removeEventListener("focusin", onChange);
     document.removeEventListener("focusout", onChange);
   };
-}
-
-function isAnswerBoxFocused(): boolean {
-  return isComposerEditorElement(document.activeElement);
 }
 
 // Option+digit, plus Control+digit on macOS; the digit comes from event.code. Numpad is excluded
