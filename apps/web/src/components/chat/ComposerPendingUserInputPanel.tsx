@@ -188,14 +188,14 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       } else {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (isEditableFocused(target)) return;
-        if (
-          target instanceof HTMLElement &&
-          target.closest(
-            '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
-          )
-        ) {
-          return;
-        }
+        // A sheet or dialog that holds this question, such as the narrow right panel, keeps its digits.
+        const layer =
+          target instanceof HTMLElement
+            ? target.closest(
+                '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
+              )
+            : null;
+        if (layer && !layer.contains(rootRef.current)) return;
         digit = Number.parseInt(event.key, 10);
       }
       if (Number.isNaN(digit) || digit < 1 || digit > 9) return;
