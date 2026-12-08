@@ -73,6 +73,30 @@ it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
   },
 );
 
+it("answers a side chat question only with digits pressed in its own pane", async () => {
+  const mainToggle = vi.fn(() => true);
+  const sideToggle = vi.fn(() => true);
+  await using screen = await render(
+    <>
+      {panel(mainToggle)}
+      {/* The narrow right panel holds the side chat in a sheet. */}
+      <div role="dialog" data-slot="sheet-popup">
+        <div data-side-chat-pane="side">
+          <button type="button" aria-label="Side focus" />
+          {panel(sideToggle)}
+        </div>
+      </div>
+    </>,
+  );
+  await expect.element(screen.getByLabelText("Side focus")).toBeInTheDocument();
+  screen.getByLabelText("Side focus").element().focus();
+
+  await userEvent.keyboard("1");
+
+  expect(sideToggle.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(mainToggle.mock.calls).toEqual([]);
+});
+
 it("picks an option with Alt+1 from the answer box while keeping bare digits typing", async () => {
   const onToggleOption = vi.fn(() => true);
   await using screen = await render(
