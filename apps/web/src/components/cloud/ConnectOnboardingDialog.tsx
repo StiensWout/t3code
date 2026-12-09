@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import {
   CONNECT_ONBOARDING_OPT_OUT_STORAGE_KEY,
@@ -167,12 +167,13 @@ function ConfiguredConnectOnboardingDialog() {
     }
   }
 
-  const refreshLinkState = controller.linkState.refresh;
+  const refreshLinkStateFor = useEffectEvent((account: string) => {
+    controller.linkState.refresh();
+    setLinkStateRefreshedFor(account);
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches host link state on open; another client may have changed it while this app was signed out
   useEffect(() => {
-    if (openForAccount === null) return;
-    refreshLinkState();
-    setLinkStateRefreshedFor(openForAccount);
+    if (openForAccount !== null) refreshLinkStateFor(openForAccount);
   }, [openForAccount]);
 
   const linkStateData = controller.linkState.data;
