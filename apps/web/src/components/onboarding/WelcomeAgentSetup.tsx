@@ -1273,8 +1273,12 @@ function CopyCodeStep({
   readonly error: ReactNode;
 }) {
   const gt = useGT();
+  const [copyFailed, setCopyFailed] = useState<string | null>(null);
+  // Only a copy that worked moves on; a blocked clipboard keeps the code here to copy by hand.
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     timeout: 1500,
+    onCopy: onCopied,
+    onError: (copyError) => setCopyFailed(copyError.message),
     target: {
       target: "sign-in code",
       unavailableMessage: msg("Clipboard API is unavailable while copying the sign-in code."),
@@ -1296,18 +1300,28 @@ function CopyCodeStep({
       <code className="mt-1 block font-mono text-2xl tracking-widest text-foreground select-all">
         {code}
       </code>
+      {copyFailed ? (
+        <p role="alert" className="mt-1 text-xs text-destructive">
+          {copyFailed}
+        </p>
+      ) : null}
       {error}
       <StepActions>
         <Button
           size="xs"
           onClick={() => {
+            setCopyFailed(null);
             copyToClipboard(code, undefined);
-            onCopied();
           }}
         >
           {isCopied ? <CheckIcon /> : <CopyIcon />}
           <T>Copy code</T>
         </Button>
+        {copyFailed ? (
+          <InlineButton tone="muted" onClick={onCopied}>
+            {gt`Continue`}
+          </InlineButton>
+        ) : null}
         {otherWays}
       </StepActions>
     </>
