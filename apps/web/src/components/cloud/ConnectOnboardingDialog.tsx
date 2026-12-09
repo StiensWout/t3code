@@ -167,13 +167,13 @@ function ConfiguredConnectOnboardingDialog() {
     }
   }
 
-  const refreshLinkStateFor = useEffectEvent((account: string) => {
-    controller.linkState.refresh();
-    setLinkStateRefreshedFor(account);
-  });
+  const refreshLinkState = useEffectEvent(() => controller.linkState.refresh());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches host link state on open; another client may have changed it while this app was signed out
   useEffect(() => {
-    if (openForAccount !== null) refreshLinkStateFor(openForAccount);
+    if (openForAccount === null) return;
+    refreshLinkState();
+    // oxlint-disable-next-line react/set-state-in-effect -- Prefill waits until the refetch above has started.
+    setLinkStateRefreshedFor(openForAccount);
   }, [openForAccount]);
 
   const linkStateData = controller.linkState.data;
