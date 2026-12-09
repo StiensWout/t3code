@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   CONNECT_ONBOARDING_OPT_OUT_STORAGE_KEY,
@@ -119,6 +119,7 @@ function ConfiguredConnectOnboardingDialog() {
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [prefilledFromLinkState, setPrefilledFromLinkState] = useState(false);
+  const [linkStateRefreshedFor, setLinkStateRefreshedFor] = useState<string | null>(null);
   // Start undefined so an existing account never looks like a fresh sign-in.
   const [observedAccount, setObservedAccount] = useState<string | null | undefined>(undefined);
 
@@ -156,6 +157,7 @@ function ConfiguredConnectOnboardingDialog() {
     } else if (sessionScopesKnown && publishStepDecided) {
       setRequestedAccount(null);
       setPrefilledFromLinkState(false);
+      setLinkStateRefreshedFor(null);
       setExposeEnvironment(true);
       setPublishAgentActivity(true);
       setRequireDeviceApproval(false);
@@ -165,8 +167,22 @@ function ConfiguredConnectOnboardingDialog() {
     }
   }
 
+  const refreshLinkState = controller.linkState.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches host link state on open; another client may have changed it while this app was signed out
+  useEffect(() => {
+    if (openForAccount === null) return;
+    refreshLinkState();
+    setLinkStateRefreshedFor(openForAccount);
+  }, [openForAccount]);
+
   const linkStateData = controller.linkState.data;
-  if (openForAccount !== null && !prefilledFromLinkState && linkStateData !== null) {
+  if (
+    openForAccount !== null &&
+    linkStateRefreshedFor === openForAccount &&
+    !controller.linkState.isPending &&
+    !prefilledFromLinkState &&
+    linkStateData !== null
+  ) {
     setPrefilledFromLinkState(true);
     if (
       linkStateData.linked &&
@@ -282,7 +298,7 @@ function ConfiguredConnectOnboardingDialog() {
               }
               requireDeviceApprovalLocked={deviceApprovalRequired}
               onRequireDeviceApprovalChange={setRequireDeviceApproval}
-              disabled={isApplying || !canManageRelay || linkStateData === null}
+              disabled={isApplying || !canManageRelay || !prefilledFromLinkState}
               operationError={controller.operationError ?? controller.linkState.error}
               tunnelLimit={controller.tunnelLimit}
               onOpenAccountPage={leaveForAccountPage}
@@ -314,7 +330,7 @@ function ConfiguredConnectOnboardingDialog() {
                 <T>Not now</T>
               </Button>
               <Button
-                disabled={isApplying || !canManageRelay || linkStateData === null}
+                disabled={isApplying || !canManageRelay || !prefilledFromLinkState}
                 onClick={() => void applyPublishSelection()}
               >
                 {isApplying ? gt`Enabling…` : gt`Continue`}
