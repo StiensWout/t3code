@@ -685,7 +685,7 @@ describe("Working shelf (beta)", () => {
         expect(listed.map(({ key }) => key)).toEqual(target.activeOrder);
       });
 
-      it("drops at the visible edges of a collapsed group that shows only the open thread", () => {
+      it("drops at the visible edges of a group heading and its open thread", () => {
         const collapsed = (open: string): readonly SidebarListItem[] => [
           marker("pinned-divider"),
           row("above", "active"),
@@ -702,6 +702,11 @@ describe("Working shelf (beta)", () => {
         expect(resolveSidebarDropTarget(collapsed("three"), "below", "heading:A")).toMatchObject({
           group: "A",
           activeOrder: ["above", "below", "one", "two", "three"],
+        });
+        // An open heading takes an upward drop too: in Active, no ungrouped thread lists above it.
+        expect(resolveSidebarDropTarget(grouped, "c", "heading:G")).toMatchObject({
+          group: "G",
+          activeOrder: ["c", "g1", "g2", "h1", "a", "b"],
         });
       });
 
