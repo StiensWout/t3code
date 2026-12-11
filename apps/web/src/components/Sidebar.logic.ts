@@ -321,8 +321,16 @@ export function resolveSidebarDropTarget(
       }
     }
   } else if (over.kind === "group" && !down) {
-    // A collapsed heading takes the drop, whichever member the open thread leaves visible.
-    if (over.collapsed || !inGroup(items[overIndex + 1], over.group)) at += 1;
+    // A collapsed heading takes the drop, whichever member the open thread leaves visible. In
+    // Active, no ungrouped thread lists above a heading, so an open one takes the drop too unless
+    // the thread stays at the end of its own group just above.
+    const staysAbove = active.group !== undefined && inGroup(prior, active.group);
+    if (
+      over.collapsed ||
+      !inGroup(items[overIndex + 1], over.group) ||
+      (over.section === "active" && active.group !== over.group && !staysAbove)
+    )
+      at += 1;
   } else if (down && over.kind === "thread" && over.group !== undefined) {
     // Below a collapsed group's visible row, the drop lands past the rows it hides.
     while (hiddenIn(rest[at], over.group)) at += 1;
