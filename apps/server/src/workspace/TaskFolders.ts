@@ -151,6 +151,8 @@ export class TaskFolders extends Context.Service<
     readonly create: (input: {
       readonly plan: TaskFolderPlan;
       readonly branch: string;
+      /** T3 Code picked `branch`, so any name nested under an existing branch may be flattened. */
+      readonly generatedBranch?: boolean | undefined;
       /** Where the project folder's branch starts; unused when it is not a repository. */
       readonly projectStart: { readonly refName: string; readonly baseRefName: string };
       /**
@@ -1257,13 +1259,16 @@ const make = Effect.gen(function* () {
         ? yield* git.listLocalBranchNames(taskPlan.projectRoot).pipe(Effect.mapError(listFailed))
         : [];
       // A temporary name nests under its prefix, which a repository may hold as a branch.
-      const requested =
-        isTemporaryWorktreeBranch(input.branch) &&
-        [...names, projectNames].some((list) =>
-          list.some((existing) => input.branch.startsWith(`${existing}/`)),
-        )
-          ? flattenTemporaryWorktreeBranchName(input.branch)
-          : input.branch;
+      const nested = [...names, projectNames].some((list) =>
+        list.some((existing) => input.branch.startsWith(`${existing}/`)),
+      );
+      const requested = !nested
+        ? input.branch
+        : input.generatedBranch === true
+          ? input.branch.replaceAll("/", "-")
+          : isTemporaryWorktreeBranch(input.branch)
+            ? flattenTemporaryWorktreeBranchName(input.branch)
+            : input.branch;
       // A name the project folder already has is Git's to refuse, as for a single worktree.
       const branch = projectNames.some((existing) => collides(existing, requested))
         ? requested
