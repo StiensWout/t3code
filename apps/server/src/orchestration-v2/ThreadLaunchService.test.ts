@@ -2828,7 +2828,9 @@ const concurrentTaskFolderUses = [
   "independent launch",
 ] as const;
 
-it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (concurrent) => {
+const launchTaskFolder = (
+  concurrent: (typeof concurrentTaskFolderUses)[number] | { nestedBranch: string },
+) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   const layerGit = GitVcsDriver.layer.pipe(
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-folders-" })),
@@ -2865,6 +2867,43 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
       path: folder,
       name: path.basename(folder),
     }));
+    if (typeof concurrent === "object") {
+      yield* run(repositories[0]!, "branch", concurrent.nestedBranch);
+      const harness = makeHarness({
+        taskFolders: layerTaskFolders,
+        serverSettings: { branchNamingMode: "static", branchNamePrefix: "feature" },
+        generateBranchName: () =>
+          Effect.fail(
+            new TextGenerationError({ operation: "generateBranchName", detail: "Unavailable" }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "launch:static-folder",
+            thread: "thread:static-folder",
+            message: "Start",
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+        );
+        const { thread, runs, turnItems } = yield* preparationSettled(launched.threadId);
+        assert.equal(
+          runs[0]?.status,
+          "starting",
+          turnItems.find((item) => item.type === "error")?.failure.message,
+        );
+        const folders = yield* TaskFolders.TaskFolders;
+        assert.lengthOf((yield* folders.find(thread.worktreePath!))!.repositories, 2);
+        assert.match(
+          thread.branch!,
+          concurrent.nestedBranch === "feature"
+            ? /^feature-[0-9a-f]{8}$/
+            : /^feature\/[0-9a-f]{8}$/,
+        );
+      }).pipe(Effect.provide(harness.layer));
+      return;
+    }
     const entered = yield* Deferred.make<void>();
     const parentId = ThreadId.make("thread:task-folder");
     const harness = makeHarness({
@@ -2963,7 +3002,14 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
       }
     }).pipe(Effect.provide(harness.layer));
   }).pipe(Effect.provide(layerGit), Effect.scoped);
-});
+};
+
+it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", launchTaskFolder);
+
+it.live.each(["other", "feature"])(
+  "starts a static-prefix task folder with nested branch %s",
+  (nestedBranch) => launchTaskFolder({ nestedBranch }),
+);
 
 it.effect(
   "deletes a claimed worktree's branch when setup is cancelled before checkout returns",
