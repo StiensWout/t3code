@@ -289,8 +289,9 @@ export function resolveAutoSettlementAt(input: {
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
   if (isSnoozed(thread, input.nowMs)) return null;
+  // A finished link the thread does not own records work elsewhere, so it does not keep the thread.
   const hasPullRequest =
-    links.length > 0 ||
+    hasOpenLink ||
     pullRequest !== null ||
     thread.linkedPullRequest != null ||
     thread.branchPullRequest != null;
