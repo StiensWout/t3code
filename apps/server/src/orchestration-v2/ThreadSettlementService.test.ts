@@ -188,6 +188,76 @@ describe("resolveAutoSettlementAt", () => {
     ).toEqual(thread.latestRunCompletedAt);
   });
 
+  it("settles an inactive thread with a pre-merged agent PR link when keeping PR threads", () => {
+    const linkedAt = at(-8 * DAY_MS);
+    const link = {
+      ...persistedLink("merged", linkedAt),
+      source: "agent" as const,
+      snapshot: {
+        ...persistedLink("merged", linkedAt).snapshot!,
+        mergedAt: DateTime.formatIso(at(-8 * DAY_MS - 1_000)),
+      },
+    };
+    const thread = shell({
+      branch: "planning",
+      latestUserMessageAt: at(-10 * DAY_MS),
+      latestRunCompletedAt: at(-9 * DAY_MS),
+      pullRequests: [link],
+    });
+    const input = {
+      thread,
+      pullRequest: null,
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 7,
+      autoSettleOnMerge: true,
+      autoSettleKeepPullRequests: true,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        nowMs: DateTime.toEpochMillis(at(-5 * DAY_MS)),
+      }),
+    ).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(
+      thread.latestRunCompletedAt,
+    );
+  });
+
+  it("settles an inactive thread after an unrelated agent PR merges when keeping PR threads", () => {
+    const linkedAt = at(-8 * DAY_MS);
+    const link = {
+      ...persistedLink("merged", linkedAt),
+      source: "agent" as const,
+      snapshot: {
+        ...persistedLink("merged", linkedAt).snapshot!,
+        mergedAt: DateTime.formatIso(at(-8 * DAY_MS + 1_000)),
+      },
+    };
+    const thread = shell({
+      branch: "planning",
+      latestUserMessageAt: at(-10 * DAY_MS),
+      latestRunCompletedAt: at(-9 * DAY_MS),
+      pullRequests: [link],
+    });
+    const input = {
+      thread,
+      pullRequest: null,
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 7,
+      autoSettleOnMerge: true,
+      autoSettleKeepPullRequests: true,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        nowMs: DateTime.toEpochMillis(at(-5 * DAY_MS)),
+      }),
+    ).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(
+      thread.latestRunCompletedAt,
+    );
+  });
+
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
     const input = {
       thread: shell({
