@@ -619,6 +619,9 @@ export const ReadPullRequestResult = Schema.Struct({
   mergeability: PullRequestMergeability,
   behindBy: Schema.NullOr(Schema.Int),
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),
+  maintainerCanModify: Schema.NullOr(Schema.Boolean).annotate({
+    description: "Whether upstream maintainers can edit the PR branch; null when unavailable.",
+  }),
   checks: Schema.Struct({
     passed: Schema.Int,
     pending: Schema.Int,

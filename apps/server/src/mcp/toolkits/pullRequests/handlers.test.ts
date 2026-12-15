@@ -927,6 +927,32 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect.each([
+      { label: "allowed", value: true, expected: true },
+      { label: "disallowed", value: false, expected: false },
+      { label: "unavailable", value: undefined, expected: null },
+    ])(
+      "reports maintainerCanModify as $expected when provider metadata is $label",
+      ({ value, expected }) =>
+        Effect.gen(function* () {
+          const { maintainerCanModify: _, ...withoutMaintainerCanModify } = detail;
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              detail: () =>
+                Effect.succeed(
+                  value === undefined
+                    ? withoutMaintainerCanModify
+                    : { ...withoutMaintainerCanModify, maintainerCanModify: value },
+                ),
+              activity: () => Effect.succeed(activity),
+            },
+          });
+          const result = yield* harness.call("pull_request_read", {});
+          expect(result.maintainerCanModify).toBe(expected);
+        }),
+    );
+
     it.effect("reads an Azure DevOps PR by number at its organization and project", () =>
       Effect.gen(function* () {
         const asked: Array<PullRequestRef> = [];

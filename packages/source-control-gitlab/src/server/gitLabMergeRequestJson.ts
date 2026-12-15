@@ -607,7 +607,8 @@ function toDetail(raw: typeof RawMergeRequestSchema.Type): GitLabMergeRequestDet
       : { headPipeline: { id: raw.head_pipeline.id, projectId: raw.head_pipeline.project_id } }),
     ...(raw.source_project_id != null &&
     raw.target_project_id != null &&
-    raw.source_project_id !== raw.target_project_id
+    raw.source_project_id !== raw.target_project_id &&
+    raw.allow_collaboration !== undefined
       ? { maintainerCanModify: raw.allow_collaboration === true }
       : {}),
   };

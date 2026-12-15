@@ -1627,6 +1627,8 @@ export const t3Default = (
         mergeability: valueText(world?.mergeability ?? "mergeable"),
         behindBy: typeof world?.behindBy === "number" ? world.behindBy : 0,
         autoMergeEnabled: false,
+        maintainerCanModify:
+          typeof world?.maintainerCanModify === "boolean" ? world.maintainerCanModify : null,
         checks: {
           passed: checkRuns.filter((check) => check.status === "success").length,
           pending: checkRuns.filter(

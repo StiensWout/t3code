@@ -79,6 +79,7 @@ const fastForwardOnlyProvider = (
   writes: Array<{ path: string; body: unknown; method?: string }>,
   mergeSettings: object = fastForwardOnlySettings,
   timeline: ReadonlyArray<{ type: string }> = [],
+  pullOverrides: Record<string, unknown> = {},
 ) =>
   ForgejoPullRequestProvider.make.pipe(
     Effect.provide(
@@ -122,6 +123,7 @@ const fastForwardOnlyProvider = (
                 closed_at: null,
                 merged_at: null,
                 labels: [],
+                ...pullOverrides,
               });
             case "repos/maria/project/branches/main":
               return reply({});
@@ -181,6 +183,20 @@ it.effect("reads auto-merge state from the latest timeline schedule event", () =
       yield* autoMerge([{ type: "pull_scheduled_merge" }, { type: "pull_cancel_scheduled_merge" }]),
       false,
     );
+  }),
+);
+
+it.effect("reads allow_maintainer_edit into maintainerCanModify without fabricating false", () =>
+  Effect.gen(function* () {
+    const read = (pullOverrides: Record<string, unknown>) =>
+      fastForwardOnlyProvider([], fastForwardOnlySettings, [], pullOverrides).pipe(
+        Effect.flatMap((provider) => provider.getChangeRequest(fastForwardOnly)),
+        Effect.map((detail) => detail.maintainerCanModify),
+      );
+    assert.strictEqual(yield* read({ allow_maintainer_edit: true }), true);
+    assert.strictEqual(yield* read({ allow_maintainer_edit: false }), false);
+    assert.strictEqual(yield* read({ allow_maintainer_edit: null }), undefined);
+    assert.strictEqual(yield* read({}), undefined);
   }),
 );
 

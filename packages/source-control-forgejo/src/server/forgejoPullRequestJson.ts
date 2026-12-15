@@ -53,6 +53,7 @@ export const ForgejoPullRequest = Schema.Struct({
   flow: Schema.optional(Schema.Int),
   merged: Schema.Boolean,
   mergeable: Schema.optional(Schema.Boolean),
+  allow_maintainer_edit: Schema.optional(Schema.NullOr(Schema.Boolean)),
   is_locked: Schema.optional(Schema.Boolean),
   head: Branch,
   base: Branch,

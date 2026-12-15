@@ -468,6 +468,9 @@ export const make = Effect.gen(function* () {
       return {
         ...summary,
         ...(autoMergeEnabled === undefined ? {} : { autoMergeEnabled }),
+        ...(pr.allow_maintainer_edit == null
+          ? {}
+          : { maintainerCanModify: pr.allow_maintainer_edit }),
         headSha: pr.head.sha,
         mergeCommitSha: pr.merge_commit_sha || null,
         mergedBy: forgejoActor(pr.merged_by),
