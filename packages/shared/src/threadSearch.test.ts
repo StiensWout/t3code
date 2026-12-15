@@ -39,3 +39,15 @@ it("reuses a query across rows and recompiles when it changes", () => {
   expect(findThreadSearchOccurrences("use client", "client")).toEqual([4]);
   expect(findThreadSearchOccurrences("use server", "use client")).toEqual([]);
 });
+
+it("finds an accented phrase ending before a non-composing mark in composed text", () => {
+  expect(findThreadSearchOccurrences("café ❤\uFE0F", "café ❤")).toEqual([0]);
+  expect(findThreadSearchOccurrences("café กิน", "café ก")).toEqual([0]);
+  expect(findThreadSearchOccurrences("খোলা", "খোল")).toEqual([0]);
+});
+
+it("finds an accented phrase ending before a non-composing mark in decomposed text", () => {
+  expect(findThreadSearchOccurrences("café ❤\uFE0F".normalize("NFD"), "café ❤")).toEqual([0]);
+  expect(findThreadSearchOccurrences("café กิน".normalize("NFD"), "café ก")).toEqual([0]);
+  expect(findThreadSearchOccurrences("খোলা".normalize("NFD"), "খোল")).toEqual([0]);
+});
