@@ -1,18 +1,51 @@
-import { WorkflowHook, WorkflowRunStatus } from "@t3tools/contracts";
+import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import {
+  AuthOrchestrationReadScope,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  WS_METHODS,
+  WorkflowHook,
+  type WorkflowQuestion,
+  type WorkflowRunDetail,
+  WorkflowRunStatus,
+  type WorkflowRunsSnapshot,
+  type WorkflowRunsUpdate,
+  WsRpcGroup,
+  applyWorkflowRunsUpdate,
+  workflowQuestionKey,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
+import * as References from "effect/References";
+import * as Runtime from "effect/Runtime";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag } from "effect/cli";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../config.ts";
+import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { WorkflowRun, WorkflowStep } from "../workflows/WorkflowStore.ts";
-import { projectLocationFlags } from "./config.ts";
+import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import {
   jsonFlag,
   printJson,
   reportThreadErrors,
+  ThreadServerNotRunningError,
+  ThreadServerUnreachableError,
   type ThreadTools,
   ThreadUsageError,
   withThreadTools,
@@ -176,6 +209,379 @@ const showCommand = Command.make("show", {
         yield* printRun(yield* readRun(tools, flags.run), flags.json);
       }),
     ).pipe(reportThreadErrors),
+  ),
+);
+
+const WAIT_SOCKET_OPEN_TIMEOUT = Duration.seconds(10);
+const WAIT_SOCKET_PING_INTERVAL = Duration.seconds(20);
+const WAIT_SOCKET_PING_TIMEOUT = Duration.seconds(15);
+
+export class WorkflowWaitError extends Schema.TaggedError<WorkflowWaitError>()(
+  "WorkflowWaitError",
+  {
+    detail: Schema.String,
+  },
+) {
+  override readonly [Runtime.errorReported] = false;
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+const isWorkflowWaitError = Schema.is(WorkflowWaitError);
+
+const reportWorkflowErrors = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    reportThreadErrors,
+    Effect.tapError((error) =>
+      isWorkflowWaitError(error) ? Console.error(error.message) : Effect.void,
+    ),
+  );
+
+export type WorkflowWaitSessionError = ThreadServerUnreachableError | WorkflowWaitError;
+
+export interface WorkflowWaitSession {
+  readonly subscribe: () => Stream.Stream<WorkflowRunsUpdate, WorkflowWaitSessionError>;
+  readonly get: (runId: string) => Effect.Effect<WorkflowRunDetail, WorkflowWaitSessionError>;
+}
+
+export interface WorkflowWaitConnectionOptions {
+  readonly origin: string;
+  readonly wsTicket: string;
+}
+
+export type WorkflowWaitSessionConnectorFn = (
+  options: WorkflowWaitConnectionOptions,
+) => Effect.Effect<WorkflowWaitSession, WorkflowWaitSessionError, Scope.Scope>;
+
+type TerminalWorkflowRunStatus = "completed" | "stopped" | "skipped" | "cancelled";
+export type WorkflowWaitOutcome = "needs_input" | TerminalWorkflowRunStatus;
+
+export interface WorkflowWaitResult {
+  readonly outcome: WorkflowWaitOutcome;
+  readonly run: WorkflowRun;
+  readonly steps: ReadonlyArray<WorkflowStep>;
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+  readonly pausedChildren?: ReadonlyArray<WorkflowRun>;
+}
+
+const isTerminalStatus = (status: WorkflowRun["status"]): status is TerminalWorkflowRunStatus =>
+  status === "completed" || status === "stopped" || status === "skipped" || status === "cancelled";
+
+const mapWaitRpcError =
+  (origin: string) =>
+  (error: unknown): WorkflowWaitSessionError => {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "_tag" in error &&
+      (error._tag === "WorkflowRequestError" || error._tag === "EnvironmentAuthorizationError") &&
+      "message" in error &&
+      typeof error.message === "string"
+    ) {
+      return new WorkflowWaitError({ detail: error.message });
+    }
+    return new ThreadServerUnreachableError({ origin, cause: error });
+  };
+
+const connectWorkflowWaitSession: WorkflowWaitSessionConnectorFn = Effect.fn(
+  "cli.workflow.connectWaitSession",
+)(function* ({ origin, wsTicket }) {
+  const socketUrl = new URL("/ws", origin);
+  socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+  socketUrl.searchParams.set(
+    ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+    String(ORCHESTRATION_PROTOCOL_VERSION),
+  );
+  socketUrl.searchParams.set("wsTicket", wsTicket);
+  const protocolContext = yield* Layer.build(
+    Layer.effect(
+      RpcClient.Protocol,
+      RpcClient.makeProtocolSocket({
+        pingInterval: WAIT_SOCKET_PING_INTERVAL,
+        pingTimeout: WAIT_SOCKET_PING_TIMEOUT,
+        retryTransientErrors: false,
+        retryPolicy: Schedule.recurs(0),
+      }),
+    ).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Socket.layerWebSocket(socketUrl.toString(), {
+            openTimeout: WAIT_SOCKET_OPEN_TIMEOUT,
+          }).pipe(Layer.provide(NodeSocket.layerWebSocketConstructor)),
+          RpcSerialization.layerJson,
+        ),
+      ),
+    ),
+  );
+  const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provide(protocolContext));
+  const mapError = mapWaitRpcError(origin);
+  return {
+    subscribe: () =>
+      client[WS_METHODS.workflowsSubscribe]({ changes: true }).pipe(Stream.mapError(mapError)),
+    get: (runId) => client[WS_METHODS.workflowsGet]({ runId }).pipe(Effect.mapError(mapError)),
+  } satisfies WorkflowWaitSession;
+});
+
+export const WorkflowWaitSessionConnector = Context.Reference<WorkflowWaitSessionConnectorFn>(
+  "@t3tools/server/cli/workflow/WorkflowWaitSessionConnector",
+  {
+    defaultValue: () => connectWorkflowWaitSession,
+  },
+);
+
+const withWorkflowWaitSession = Effect.fn("cli.workflow.withWaitSession")(function* <A, E, R>(
+  flags: {
+    readonly baseDir: Option.Option<string>;
+    readonly json: boolean;
+  },
+  run: (session: WorkflowWaitSession) => Effect.Effect<A, E, R>,
+) {
+  const logLevel = yield* GlobalFlag.LogLevel;
+  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
+  const minimumLogLevel = flags.json ? "Error" : config.logLevel;
+  return yield* Effect.gen(function* () {
+    const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+    if (Option.isNone(runtimeState)) {
+      return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
+    }
+    const origin = runtimeState.value.origin;
+    const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    const issued = yield* Effect.acquireRelease(
+      environmentAuth.issueSession({
+        scopes: [AuthOrchestrationReadScope],
+        subject: "cli",
+        label: "t3 workflow wait",
+      }),
+      (session) =>
+        environmentAuth.revokeSession(session.sessionId).pipe(Effect.ignore({ log: true })),
+    );
+    const ticket = yield* environmentAuth.issueWebSocketTicket(issued, { use: "rpc" });
+    const connect = yield* WorkflowWaitSessionConnector;
+    const session = yield* connect({ origin, wsTicket: Redacted.value(ticket.ticket) });
+    return yield* run(session);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
+    Effect.provide(
+      EnvironmentAuth.layerRuntime.pipe(
+        Layer.provide(ServerConfig.layer(config)),
+        Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
+      ),
+    ),
+  );
+});
+
+const snapshotDescendantsOf = (
+  runId: string,
+  snapshot: WorkflowRunsSnapshot,
+): ReadonlyMap<string, WorkflowRun> => {
+  const byParent = new Map<string, Array<WorkflowRun>>();
+  for (const run of snapshot.runs) {
+    if (run.parentRunId === null) continue;
+    const list = byParent.get(run.parentRunId);
+    if (list) list.push(run);
+    else byParent.set(run.parentRunId, [run]);
+  }
+  const descendants = new Map<string, WorkflowRun>();
+  const queue = [runId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const child of byParent.get(current) ?? []) {
+      if (child.runId === runId || descendants.has(child.runId)) continue;
+      descendants.set(child.runId, child);
+      queue.push(child.runId);
+    }
+  }
+  return descendants;
+};
+
+const evaluateWaitState = Effect.fn("cli.workflow.evaluateWaitState")(function* (
+  session: WorkflowWaitSession,
+  runId: string,
+  detail: WorkflowRunDetail,
+  snapshot: WorkflowRunsSnapshot,
+): Effect.fn.Return<
+  {
+    readonly settled: WorkflowWaitResult | undefined;
+    readonly hasUnlistedActiveChild: boolean;
+  },
+  WorkflowWaitSessionError
+> {
+  if (isTerminalStatus(detail.run.status)) {
+    return {
+      settled: {
+        outcome: detail.run.status,
+        run: detail.run,
+        steps: detail.steps,
+        questions: [],
+      },
+      hasUnlistedActiveChild: false,
+    };
+  }
+  const snapshotRunIds = new Set(snapshot.runs.map((run) => run.runId));
+  const snapshotDescendants = snapshotDescendantsOf(runId, snapshot);
+  const questionsByKey = new Map<string, WorkflowQuestion>();
+  for (const question of detail.questions ??
+    snapshot.questions.filter((candidate) => candidate.runId === runId)) {
+    questionsByKey.set(workflowQuestionKey(question), question);
+  }
+  const pausedChildrenById = new Map<string, WorkflowRun>();
+  const candidateQueue: Array<string> = [];
+  const visited = new Set<string>([runId]);
+  let hasUnlistedActiveChild = false;
+
+  const enqueueCandidate = (candidateId: string) => {
+    if (!visited.has(candidateId)) candidateQueue.push(candidateId);
+  };
+
+  for (const [descendantId, descendant] of snapshotDescendants) {
+    if (isTerminalStatus(descendant.status)) continue;
+    if (
+      descendant.status === "paused" ||
+      snapshot.questions.some((question) => question.runId === descendantId)
+    ) {
+      enqueueCandidate(descendantId);
+    }
+  }
+  for (const child of detail.children ?? []) {
+    if (isTerminalStatus(child.status)) continue;
+    const unlisted = !snapshotRunIds.has(child.runId);
+    if (unlisted) hasUnlistedActiveChild = true;
+    if (child.status === "paused" || unlisted || snapshot.unlisted !== undefined) {
+      enqueueCandidate(child.runId);
+    }
+  }
+
+  while (candidateQueue.length > 0) {
+    const candidateId = candidateQueue.shift()!;
+    if (visited.has(candidateId)) continue;
+    visited.add(candidateId);
+    const childDetail = yield* session.get(candidateId);
+    if (isTerminalStatus(childDetail.run.status)) continue;
+    for (const question of childDetail.questions ??
+      snapshot.questions.filter((candidate) => candidate.runId === candidateId)) {
+      questionsByKey.set(workflowQuestionKey(question), question);
+    }
+    if (childDetail.run.status === "paused") {
+      pausedChildrenById.set(childDetail.run.runId, childDetail.run);
+    }
+    for (const grandchild of childDetail.children ?? []) {
+      if (isTerminalStatus(grandchild.status)) continue;
+      const unlisted = !snapshotRunIds.has(grandchild.runId);
+      if (unlisted) hasUnlistedActiveChild = true;
+      if (grandchild.status === "paused" || unlisted || snapshot.unlisted !== undefined) {
+        enqueueCandidate(grandchild.runId);
+      }
+    }
+  }
+
+  const questions = [...questionsByKey.values()];
+  const pausedChildren = [...pausedChildrenById.values()];
+  if (detail.run.status === "paused" || questions.length > 0 || pausedChildren.length > 0) {
+    return {
+      settled: {
+        outcome: "needs_input",
+        run: detail.run,
+        steps: detail.steps,
+        questions,
+        ...(pausedChildren.length === 0 ? {} : { pausedChildren }),
+      },
+      hasUnlistedActiveChild,
+    };
+  }
+  return { settled: undefined, hasUnlistedActiveChild };
+});
+
+const shouldRecheckAfterUpdate = (
+  runId: string,
+  snapshot: WorkflowRunsSnapshot,
+  hasUnlistedActiveChild: boolean,
+): boolean => {
+  if (snapshot.unlisted !== undefined || hasUnlistedActiveChild) return true;
+  const run = snapshot.runs.find((candidate) => candidate.runId === runId);
+  if (run === undefined) return true;
+  if (isTerminalStatus(run.status) || run.status === "paused") return true;
+  const descendants = snapshotDescendantsOf(runId, snapshot);
+  for (const descendant of descendants.values()) {
+    if (descendant.status === "paused") return true;
+  }
+  return snapshot.questions.some(
+    (question) => question.runId === runId || descendants.has(question.runId),
+  );
+};
+
+export const waitForWorkflowRun = Effect.fn("cli.workflow.waitForRun")(function* (
+  session: WorkflowWaitSession,
+  runId: string,
+): Effect.fn.Return<WorkflowWaitResult, WorkflowWaitSessionError> {
+  return yield* Effect.gen(function* () {
+    // Subscribe and receive the first frame before reading the run, so transitions
+    // after the initial read are buffered in the queue rather than missed.
+    const updates = yield* Stream.toQueue(session.subscribe(), { capacity: "unbounded" });
+    const nextUpdate = Queue.take(updates).pipe(
+      Effect.mapError((error) =>
+        Cause.isDone(error)
+          ? new WorkflowWaitError({
+              detail: `The T3 Code server closed the workflow subscription before run ${runId} settled.`,
+            })
+          : error,
+      ),
+    );
+    let snapshot = applyWorkflowRunsUpdate(undefined, yield* nextUpdate);
+    const initial = yield* session.get(runId);
+    const initialEvaluation = yield* evaluateWaitState(session, runId, initial, snapshot);
+    if (initialEvaluation.settled !== undefined) return initialEvaluation.settled;
+    let hasUnlistedActiveChild = initialEvaluation.hasUnlistedActiveChild;
+
+    while (true) {
+      snapshot = applyWorkflowRunsUpdate(snapshot, yield* nextUpdate);
+      if (!shouldRecheckAfterUpdate(runId, snapshot, hasUnlistedActiveChild)) continue;
+      const current = yield* session.get(runId);
+      const evaluation = yield* evaluateWaitState(session, runId, current, snapshot);
+      if (evaluation.settled !== undefined) return evaluation.settled;
+      hasUnlistedActiveChild = evaluation.hasUnlistedActiveChild;
+    }
+  }).pipe(Effect.scoped);
+});
+
+const printWaitResult = Effect.fn("cli.workflow.printWaitResult")(function* (
+  result: WorkflowWaitResult,
+  json: boolean,
+) {
+  if (json) return yield* printJson(result);
+  yield* printRun({ run: result.run, steps: result.steps }, false);
+  for (const question of result.questions) {
+    yield* Console.log([question.runId, question.name, question.kind ?? ""].join("  ").trimEnd());
+    yield* printJson(question.request);
+  }
+  for (const child of result.pausedChildren ?? []) {
+    yield* Console.log(runLine(child));
+  }
+});
+
+const waitCommand = Command.make("wait", {
+  ...projectLocationFlags,
+  run: runArgument,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "Wait for a workflow run to need input or reach a terminal state, then print it.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const runId = flags.run.trim();
+      if (runId === "") {
+        return yield* new ThreadUsageError({ detail: "Run id cannot be blank." });
+      }
+      yield* withWorkflowWaitSession(
+        flags,
+        Effect.fn("cli.workflow.wait")(function* (session) {
+          const result = yield* waitForWorkflowRun(session, runId);
+          yield* printWaitResult(result, flags.json);
+        }),
+      );
+    }).pipe(reportWorkflowErrors),
   ),
 );
 
@@ -509,6 +915,7 @@ export const workflowCommand = Command.make("workflow").pipe(
     startCommand,
     listCommand,
     showCommand,
+    waitCommand,
     resumeCommand,
     cancelCommand,
     signalCommand,

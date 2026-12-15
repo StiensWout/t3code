@@ -46,6 +46,7 @@ export default workflow(
 t3 workflow start <name> --input '<json>' --key <key>
 t3 workflow list [--status paused] [--tag <tag>] [--subject <url or id>]
 t3 workflow show <run>
+t3 workflow wait <run>
 t3 workflow resume <run>
 t3 workflow cancel <run> [--reason '<why>']
 t3 workflow questions [--kind <kind>]

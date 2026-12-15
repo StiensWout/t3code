@@ -176,6 +176,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 workflow start",
   "t3 workflow list",
   "t3 workflow show",
+  "t3 workflow wait",
   "t3 workflow resume",
   "t3 workflow cancel",
   "t3 workflow signal",
