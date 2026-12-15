@@ -19,11 +19,14 @@ function foldThreadSearchCase(text: string): string {
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// A decomposed match must end on a whole character: ᄒ+ᅡ (하) is also how ᄒ+ᅡ+ᆫ (한) starts.
-const WHOLE_CHARACTER_END = "(?![\\p{M}\\u1160-\\u11FF\\uD7B0-\\uD7FF])";
-// As in composed text, a match never ends on a letter that the next mark (U+0300 and up) composes with.
-const splitsCharacter = (text: string, end: number) =>
-  text.charCodeAt(end) >= 0x300 && text.slice(end - 1, end + 1).normalize("NFC").length === 1;
+// A match never ends where the next mark (U+0300 and up) composes with it: ᄒ+ᅡ (하) is also how
+// ᄒ+ᅡ+ᆫ (한) starts. Marks that leave the match intact, like a Thai vowel or VS16, do not split it.
+function splitsCharacter(text: string, start: number, end: number): boolean {
+  if (!(text.charCodeAt(end) >= 0x300)) return false;
+  const match = text.slice(start, end);
+  const next = String.fromCodePoint(text.codePointAt(end)!);
+  return (match + next).normalize("NFC") !== match.normalize("NFC") + next.normalize("NFC");
+}
 
 interface CompiledThreadSearchQuery {
   readonly query: string;
@@ -47,8 +50,6 @@ function compileThreadSearchQuery(query: string): CompiledThreadSearchQuery {
     // A leading run starts only where whitespace starts, so a miss scans each run once, not from every offset in it.
     const anchor = words[0] === "" ? "(?<!\\s)" : "";
     const alternatives = forms.map((form) => form.split(/\s+/).map(escapeRegExp).join("\\s+"));
-    const decomposed = forms.indexOf(foldThreadSearchCase(query.normalize("NFD")));
-    if (forms.length > 1) alternatives[decomposed] += WHOLE_CHARACTER_END;
     pattern = new RegExp(`${anchor}(?:${alternatives.join("|")})`, "gu");
   }
   cachedQuery = { query, folded, pattern };
@@ -74,7 +75,7 @@ function scanThreadSearchOccurrences(
         pattern.lastIndex += 1;
         continue;
       }
-      if (splitsCharacter(foldedText, pattern.lastIndex)) {
+      if (splitsCharacter(foldedText, match.index, pattern.lastIndex)) {
         // Resume inside the rejected hit: a valid match can overlap it.
         pattern.lastIndex = match.index + (foldedText.codePointAt(match.index)! > 0xffff ? 2 : 1);
         continue;
@@ -91,7 +92,7 @@ function scanThreadSearchOccurrences(
   while (cursor <= foldedText.length - foldedQuery.length) {
     const offset = foldedText.indexOf(foldedQuery, cursor);
     if (offset === -1) break;
-    if (!splitsCharacter(foldedText, offset + foldedQuery.length)) {
+    if (!splitsCharacter(foldedText, offset, offset + foldedQuery.length)) {
       offsets?.push(offset);
       lengths?.push(foldedQuery.length);
       count += 1;
