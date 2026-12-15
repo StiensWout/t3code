@@ -1534,6 +1534,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           servers: [
             {
               name: "shared",
+              toolTimeoutSec: 180,
               transport: {
                 type: "stdio",
                 command: "node",
@@ -1554,6 +1555,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
             },
             {
               name: "linear",
+              toolTimeoutSec: 300,
               transport: {
                 type: "http",
                 url: "https://mcp.linear.app/mcp",
@@ -1571,6 +1573,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                   clientSecret: { value: "client-secret", sensitive: true },
                 },
               },
+            },
+            {
+              name: "invalidtimeout",
+              toolTimeoutSec: 0,
+              transport: { type: "http", url: "https://invalid.example.com/mcp", headers: [] },
             },
           ],
           disabledSkills: ["grill-me"],
@@ -1607,6 +1614,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         command: "node",
         args: ["shared.js"],
         env: { SOURCE: "pilot", T3CODE_THREAD_ID: `thread-${scenario}` },
+        tool_timeout_sec: 180,
       });
       assert.deepEqual(config["mcp_servers.managed"], {
         command: "node",
@@ -1621,11 +1629,16 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
         http_headers: { Authorization: "Bearer lin" },
+        tool_timeout_sec: 300,
       });
       assert.deepEqual(config["mcp_servers.gmail"], {
         url: "https://gmailmcp.googleapis.com/mcp/v1",
         http_headers: {},
         oauth: { client_id: "client-id", client_secret: "client-secret" },
+      });
+      assert.deepEqual(config["mcp_servers.invalidtimeout"], {
+        url: "https://invalid.example.com/mcp",
+        http_headers: {},
       });
       assert.isUndefined(config.mcp_servers);
       assert.deepEqual(config.skills, { config: [{ name: "grill-me", enabled: false }] });

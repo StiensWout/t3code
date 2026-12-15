@@ -53,6 +53,7 @@ import {
   defaultInstanceIdForDriver,
   isOrchestrationV2WorkActive,
   type OrchestrationV2GoalCommand,
+  McpServerToolTimeoutSec,
   mcpServerVariableRecord,
   OrchestrationV2ProviderGoal,
   parseGoalCommand,
@@ -1975,38 +1976,47 @@ function codexThreadRuntimeParams(input: {
   };
 }
 
+const isValidMcpServerToolTimeoutSec = Schema.is(McpServerToolTimeoutSec);
+
 /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   threadId: ThreadId | null,
 ): Record<string, Schema.Json> {
   return Object.fromEntries(
-    servers.map((server) => [
-      `mcp_servers.${server.name}`,
-      server.transport.type === "stdio"
-        ? {
-            command: server.transport.command,
-            args: [...server.transport.args],
-            env: {
-              ...mcpServerVariableRecord(server.transport.env),
-              ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
+    servers.map((server) => {
+      const toolTimeout = isValidMcpServerToolTimeoutSec(server.toolTimeoutSec)
+        ? { tool_timeout_sec: server.toolTimeoutSec }
+        : {};
+      return [
+        `mcp_servers.${server.name}`,
+        server.transport.type === "stdio"
+          ? {
+              command: server.transport.command,
+              args: [...server.transport.args],
+              env: {
+                ...mcpServerVariableRecord(server.transport.env),
+                ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
+              },
+              ...toolTimeout,
+            }
+          : {
+              url: server.transport.url,
+              http_headers: mcpServerVariableRecord(server.transport.headers),
+              ...(server.transport.oauth === undefined
+                ? {}
+                : {
+                    oauth: {
+                      client_id: server.transport.oauth.clientId,
+                      ...(server.transport.oauth.clientSecret?.value
+                        ? { client_secret: server.transport.oauth.clientSecret.value }
+                        : {}),
+                    },
+                  }),
+              ...toolTimeout,
             },
-          }
-        : {
-            url: server.transport.url,
-            http_headers: mcpServerVariableRecord(server.transport.headers),
-            ...(server.transport.oauth === undefined
-              ? {}
-              : {
-                  oauth: {
-                    client_id: server.transport.oauth.clientId,
-                    ...(server.transport.oauth.clientSecret?.value
-                      ? { client_secret: server.transport.oauth.clientSecret.value }
-                      : {}),
-                  },
-                }),
-          },
-    ]),
+      ];
+    }),
   );
 }
 

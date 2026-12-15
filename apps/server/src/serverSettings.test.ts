@@ -1563,6 +1563,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             linear: {
               url: "https://mcp.linear.app/mcp",
               headers: { Authorization: "Bearer hand-edited" },
+              toolTimeoutSec: 300,
             },
             gmail: {
               serverUrl: "https://gmailmcp.googleapis.com/mcp/v1",
@@ -1572,10 +1573,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               command: "npx",
               args: ["-y", "docs-mcp"],
               env: { DOCS_TOKEN: "${DOCS_TOKEN}" },
+              tool_timeout_sec: 180,
             },
           },
           projectSettingsOverrides: {
-            "project-a": { mcpServers: { tracker: { command: "tracker-mcp" } } },
+            "project-a": {
+              mcpServers: { tracker: { command: "tracker-mcp", toolTimeoutSec: 240 } },
+            },
           },
         });
         yield* fileSystem.writeFileString(serverConfig.settingsPath, file);
@@ -1587,6 +1591,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.deepEqual(settings.mcpServers, {
           linear: {
             enabled: true,
+            toolTimeoutSec: 300,
             transport: {
               type: "http",
               url: "https://mcp.linear.app/mcp",
@@ -1607,6 +1612,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           },
           docs: {
             enabled: true,
+            toolTimeoutSec: 180,
             transport: {
               type: "stdio",
               command: "npx",
@@ -1620,6 +1626,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           settings.projectSettingsOverrides[ProjectId.make("project-a")]?.mcpServers?.tracker,
           {
             enabled: true,
+            toolTimeoutSec: 240,
             transport: { type: "stdio", command: "tracker-mcp", args: [], env: [] },
           },
         );
@@ -1647,10 +1654,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         });
         const saved = yield* serverSettings.getSettings;
         assert.equal(headers(saved.mcpServers.linear)[0]?.value, "Bearer hand-edited");
+        assert.equal(saved.mcpServers.linear?.toolTimeoutSec, 300);
         assert.equal(clientSecret(saved.mcpServers.gmail)?.value, "hand-edited-secret");
+        assert.isFalse("toolTimeoutSec" in (saved.mcpServers.gmail ?? {}));
         const savedFile = yield* fileSystem.readFileString(serverConfig.settingsPath);
         assert.notInclude(savedFile, "Bearer hand-edited");
         assert.notInclude(savedFile, "hand-edited-secret");
+        assert.include(savedFile, '"toolTimeoutSec": 300');
+
+        for (const bad of [0, -1, 1.5, 86_401, "60"]) {
+          yield* fileSystem.writeFileString(
+            serverConfig.settingsPath,
+            JSON.stringify({
+              mcpServers: { bad: { command: "bad-mcp", toolTimeoutSec: bad } },
+            }),
+          );
+          const failure = yield* ServerSettingsModule.readServerSettingsFileFailure.pipe(
+            Effect.provide(ManagedPolicy.layerTest()),
+          );
+          assert.isTrue(
+            Option.isSome(failure),
+            `expected invalid toolTimeoutSec ${String(bad)} to fail`,
+          );
+        }
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 

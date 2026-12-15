@@ -1,6 +1,7 @@
 import {
   type McpServerConfig,
   type McpServerProjectOverride,
+  type McpServerToolTimeoutSec,
   type McpServerVariable,
   OrchestratorMcpFailure,
   type ProjectId,
@@ -75,37 +76,42 @@ function mcpServersView(servers: { readonly [name: string]: McpServerEntry }) {
     );
   return {
     servers: Object.fromEntries(
-      Object.entries(servers).map(([name, { enabled, transport }]) => [
-        name,
-        transport === undefined
-          ? { enabled }
-          : transport.type === "stdio"
-            ? {
-                enabled,
-                command: transport.command,
-                args: transport.args,
-                env: values(transport.env),
-              }
-            : {
-                enabled,
-                url: transport.url,
-                headers: values(transport.headers),
-                ...(transport.oauth === undefined
-                  ? {}
-                  : {
-                      oauth: {
-                        clientId: transport.oauth.clientId,
-                        ...(transport.oauth.clientSecret === undefined
-                          ? {}
-                          : {
-                              clientSecret: transport.oauth.clientSecret.sensitive
-                                ? { stored: transport.oauth.clientSecret.value !== "" }
-                                : transport.oauth.clientSecret.value,
-                            }),
-                      },
-                    }),
-              },
-      ]),
+      Object.entries(servers).map(([name, { enabled, transport, toolTimeoutSec }]) => {
+        const timeout = toolTimeoutSec === undefined ? {} : { toolTimeoutSec };
+        return [
+          name,
+          transport === undefined
+            ? { enabled }
+            : transport.type === "stdio"
+              ? {
+                  enabled,
+                  command: transport.command,
+                  args: transport.args,
+                  env: values(transport.env),
+                  ...timeout,
+                }
+              : {
+                  enabled,
+                  url: transport.url,
+                  headers: values(transport.headers),
+                  ...(transport.oauth === undefined
+                    ? {}
+                    : {
+                        oauth: {
+                          clientId: transport.oauth.clientId,
+                          ...(transport.oauth.clientSecret === undefined
+                            ? {}
+                            : {
+                                clientSecret: transport.oauth.clientSecret.sensitive
+                                  ? { stored: transport.oauth.clientSecret.value !== "" }
+                                  : transport.oauth.clientSecret.value,
+                              }),
+                        },
+                      }),
+                  ...timeout,
+                },
+        ];
+      }),
     ),
   };
 }
@@ -122,6 +128,7 @@ interface McpServerInput {
   readonly url?: string;
   readonly headers?: { readonly [name: string]: McpValue };
   readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValue };
+  readonly toolTimeoutSec?: McpServerToolTimeoutSec;
 }
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -231,6 +238,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
             args: server.args ?? [],
             env: variables,
           },
+    ...(server.toolTimeoutSec === undefined ? {} : { toolTimeoutSec: server.toolTimeoutSec }),
   } satisfies McpServerConfig;
 });
 
@@ -244,7 +252,13 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   if (server.command !== undefined || server.url !== undefined) {
     return yield* mcpServerConfig(server, existing, projectId);
   }
-  if (server.args !== undefined || server.env !== undefined || server.headers !== undefined) {
+  if (
+    server.args !== undefined ||
+    server.env !== undefined ||
+    server.headers !== undefined ||
+    server.oauth !== undefined ||
+    server.toolTimeoutSec !== undefined
+  ) {
     return yield* invalid(
       "Give `command` or `url`, or only `enabled` to switch the environment's.",
     );

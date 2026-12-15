@@ -104,9 +104,22 @@ export type McpHttpTransport = typeof McpHttpTransport.Type;
 export const McpServerTransport = Schema.Union([McpStdioTransport, McpHttpTransport]);
 export type McpServerTransport = typeof McpServerTransport.Type;
 
+const MCP_SERVER_TOOL_TIMEOUT_MIN_SEC = 1;
+const MCP_SERVER_TOOL_TIMEOUT_MAX_SEC = 24 * 60 * 60;
+
+/** Optional per-server MCP tool-call timeout in whole seconds (used by Codex). */
+export const McpServerToolTimeoutSec = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MCP_SERVER_TOOL_TIMEOUT_MIN_SEC,
+    maximum: MCP_SERVER_TOOL_TIMEOUT_MAX_SEC,
+  }),
+);
+export type McpServerToolTimeoutSec = typeof McpServerToolTimeoutSec.Type;
+
 export const McpServerConfig = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   transport: McpServerTransport,
+  toolTimeoutSec: Schema.optionalKey(McpServerToolTimeoutSec),
 });
 export type McpServerConfig = typeof McpServerConfig.Type;
 
@@ -118,6 +131,7 @@ export type McpServerConfig = typeof McpServerConfig.Type;
 export const McpServerProjectOverride = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   transport: Schema.optionalKey(McpServerTransport),
+  toolTimeoutSec: Schema.optionalKey(McpServerToolTimeoutSec),
 });
 export type McpServerProjectOverride = typeof McpServerProjectOverride.Type;
 
@@ -160,6 +174,7 @@ export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 export interface ResolvedMcpServer {
   readonly name: McpServerName;
   readonly transport: McpServerTransport;
+  readonly toolTimeoutSec?: McpServerToolTimeoutSec;
 }
 
 /** Variables as a provider needs them; a redacted value that never materialized is dropped. */

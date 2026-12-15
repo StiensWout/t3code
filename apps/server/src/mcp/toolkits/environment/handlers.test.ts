@@ -185,6 +185,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
             "X-Team": "${LINEAR_TEAM}",
           },
           oauth: { clientId: "lin-client", clientSecret: { secretRef: clientRef } },
+          toolTimeoutSec: 300,
         },
       })
       .pipe(Stream.unwrap, Stream.runCollect);
@@ -196,6 +197,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
           url: "https://mcp.linear.app/mcp",
           headers: { Authorization: { stored: true }, "X-Team": "${LINEAR_TEAM}" },
           oauth: { clientId: "lin-client", clientSecret: { stored: true } },
+          toolTimeoutSec: 300,
         },
       },
     });
@@ -203,6 +205,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
     expect(saved.mcpServers).toEqual({
       linear: {
         enabled: true,
+        toolTimeoutSec: 300,
         transport: {
           type: "http",
           url: "https://mcp.linear.app/mcp",
@@ -261,6 +264,98 @@ it.effect("t3_mcp_server_update refuses to keep a secret across a change of tran
     ),
   );
 });
+
+it.effect("t3_mcp_server_update round-trips, clears, and rejects invalid toolTimeoutSec", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+
+    const savedStdio = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "docs",
+        server: { command: "docs-mcp", args: ["--stdio"], toolTimeoutSec: 180 },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(savedStdio.at(-1)?.result).toEqual({
+      servers: {
+        docs: {
+          enabled: true,
+          command: "docs-mcp",
+          args: ["--stdio"],
+          env: {},
+          toolTimeoutSec: 180,
+        },
+      },
+    });
+    const listed = yield* toolkit
+      .handle("t3_mcp_servers_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(listed.at(-1)?.result).toEqual(savedStdio.at(-1)?.result);
+    expect((yield* settings.getSettings).mcpServers.docs).toEqual({
+      enabled: true,
+      toolTimeoutSec: 180,
+      transport: { type: "stdio", command: "docs-mcp", args: ["--stdio"], env: [] },
+    });
+
+    // Replacing without toolTimeoutSec omits it again so Codex falls back to its default.
+    const cleared = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "docs",
+        server: { command: "docs-mcp", args: ["--stdio"] },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(cleared.at(-1)?.result).toEqual({
+      servers: {
+        docs: { enabled: true, command: "docs-mcp", args: ["--stdio"], env: {} },
+      },
+    });
+    expect("toolTimeoutSec" in ((yield* settings.getSettings).mcpServers.docs ?? {})).toBe(false);
+
+    // Project-owned servers can also set toolTimeoutSec.
+    const projectServer = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        projectId,
+        name: "tracker",
+        server: { url: "https://tracker.example/mcp", toolTimeoutSec: 240 },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(projectServer.at(-1)?.result).toEqual({
+      servers: {
+        tracker: {
+          enabled: true,
+          url: "https://tracker.example/mcp",
+          headers: {},
+          toolTimeoutSec: 240,
+        },
+      },
+    });
+
+    // Project switch-only entries cannot attach a timeout without defining a server transport.
+    const badSwitch = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        projectId,
+        name: "docs",
+        server: { enabled: false, toolTimeoutSec: 120 },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(badSwitch.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+
+    // Invalid timeouts are rejected by the tool parameter schema before reaching settings.
+    for (const invalidTimeout of [0, -10, 1.5, 86_401]) {
+      const result = yield* toolkit
+        .handle("t3_mcp_server_update", {
+          name: "docs",
+          server: { command: "docs-mcp", toolTimeoutSec: invalidTimeout },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(result.at(-1)).toMatchObject({
+        isFailure: true,
+        result: { _tag: "AiError", reason: { _tag: "ToolParameterValidationError" } },
+      });
+    }
+    expect("toolTimeoutSec" in ((yield* settings.getSettings).mcpServers.docs ?? {})).toBe(false);
+  }).pipe(Effect.provide(layerEnvironment())),
+);
 
 it.effect("t3_mcp_server_update with projectId switches the environment's server there", () => {
   const linear = {

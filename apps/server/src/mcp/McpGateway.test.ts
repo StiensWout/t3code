@@ -385,6 +385,7 @@ const setup = Effect.gen(function* () {
   yield* seedThreads.pipe(Effect.provide(services));
   const logs: ResolvedMcpServer = {
     name: "logs",
+    toolTimeoutSec: 300,
     transport: {
       type: "http",
       url: `${upstream.base}/mcp`,
@@ -466,6 +467,7 @@ it.live("points every agent at the gateway while Labs is on", () =>
     {
       const tools = yield* route();
       const routed = tools.servers.find((server) => server.name === "logs");
+      assert.strictEqual(routed?.toolTimeoutSec, 300);
       assert.deepStrictEqual(routed?.transport, {
         type: "http",
         url: "http://127.0.0.1:3773/mcp/up/logs",
@@ -496,6 +498,7 @@ it.live("points every agent at the gateway while Labs is on", () =>
         [
           {
             name: "mail",
+            toolTimeoutSec: 240,
             transport: {
               type: "http",
               url: `${upstream.base}/mcp`,
@@ -507,6 +510,7 @@ it.live("points every agent at the gateway while Labs is on", () =>
         [],
       ),
     });
+    assert.strictEqual(unrouted.servers[0]?.toolTimeoutSec, 240);
     assert.notInclude(JSON.stringify(unrouted), "mail-secret");
     // Nor one T3 can't relay at all, such as plain HTTP off this machine.
     const unrelayable = yield* gateway.route({

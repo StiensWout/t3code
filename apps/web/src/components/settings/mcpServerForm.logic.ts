@@ -222,5 +222,9 @@ export function configOf(draft: McpServerDraft, previous?: McpServerConfig): Mcp
             return oauth === undefined ? {} : { oauth };
           })(),
         };
-  return { enabled: previous?.enabled ?? true, transport };
+  return {
+    enabled: previous?.enabled ?? true,
+    transport,
+    ...(previous?.toolTimeoutSec === undefined ? {} : { toolTimeoutSec: previous.toolTimeoutSec }),
+  };
 }

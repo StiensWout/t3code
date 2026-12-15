@@ -105,4 +105,34 @@ describe("resolveAgentTools", () => {
       "figma",
     ]);
   });
+
+  it("forwards toolTimeoutSec through project resolution and changes the tool fingerprint", () => {
+    const withTimeouts: ServerSettings = {
+      ...settings,
+      mcpServers: {
+        ...settings.mcpServers,
+        docs: { ...settings.mcpServers.docs, toolTimeoutSec: 180 },
+      },
+      projectSettingsOverrides: {
+        [projectId]: {
+          mcpServers: {
+            docs: { enabled: true },
+            tracker: {
+              enabled: true,
+              toolTimeoutSec: 240,
+              transport: { type: "stdio", command: "tracker-mcp", args: [], env: [] },
+            },
+          },
+        },
+      },
+    };
+    const base = resolveAgentTools(settings, projectId);
+    const resolved = resolveAgentTools(withTimeouts, projectId);
+    expect(resolved.servers.map((server) => [server.name, server.toolTimeoutSec])).toEqual([
+      ["docs", 180],
+      ["tracker", 240],
+    ]);
+    expect(base.servers.every((server) => !("toolTimeoutSec" in server))).toBe(true);
+    expect(resolved.fingerprint).not.toEqual(base.fingerprint);
+  });
 });

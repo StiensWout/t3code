@@ -5,6 +5,7 @@ import { configOf, draftOf, draftProblem } from "./mcpServerForm.logic";
 
 const saved: McpServerConfig = {
   enabled: false,
+  toolTimeoutSec: 300,
   transport: {
     type: "http",
     url: "https://tracker.example/mcp",
