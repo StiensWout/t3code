@@ -161,6 +161,7 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  readonly scope?: Partial<McpInvocationContext.McpInvocationContext["Service"]>;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -330,7 +331,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...invocation(capabilities),
+        ...options.scope,
+      }),
       Effect.provide(layerDependencies),
     );
   return { commands, guideRequests, call };
@@ -1992,6 +1996,234 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           .pipe(Effect.flip);
         expect(unknown.message).toContain("No reviewer named nobody");
       }),
+    );
+
+    it.effect("lists PRs in an explicit upstream repository and rejects bad targets", () =>
+      Effect.gen(function* () {
+        const requests: Array<PullRequestListInput> = [];
+        const forkProject = makeProject({
+          canonicalKey: "github.com/stienswout/t3code",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "git@github.com:StiensWout/t3code.git",
+          },
+          provider: SourceControlProviderKind.make("github"),
+          displayName: "StiensWout/t3code",
+          owner: "StiensWout",
+          name: "t3code",
+        });
+        const harness = yield* makeHarness({
+          project: forkProject,
+          pullRequests: {
+            list: (input) =>
+              Effect.sync(() => void requests.push(input)).pipe(
+                Effect.as({
+                  viewers: { "github.com": "StiensWout" },
+                  providers: [],
+                  entries: [
+                    {
+                      provider: SourceControlProviderKind.make("github"),
+                      host: "github.com",
+                      projectId: PROJECT_ID,
+                      projectTitle: "Fork",
+                      repository: input.repository ?? "StiensWout/t3code",
+                      number: input.repository ? 900 : 12,
+                      title: input.repository ? "Upstream PR" : "Fork PR",
+                      url: `https://github.com/${input.repository ?? "StiensWout/t3code"}/pull/${input.repository ? 900 : 12}`,
+                      state: "open",
+                      isDraft: false,
+                      author: null,
+                      headBranch: "feat",
+                      baseBranch: "main",
+                      mergeability: "mergeable",
+                      additions: 1,
+                      deletions: 0,
+                      changedFiles: 1,
+                      createdAt: "2026-12-14T00:00:00Z",
+                      updatedAt: "2026-12-14T00:00:00Z",
+                      involvement: "authored",
+                      viewerReviewRequested: false,
+                      labels: [],
+                    },
+                  ],
+                  errors: [],
+                  truncated: false,
+                  nextCursors: {},
+                }),
+              ),
+          },
+        });
+
+        // Default routing stays on the project without a repository override.
+        const defaultListed = yield* harness.call("pull_request_list", {});
+        expect(defaultListed.pullRequests[0]).toMatchObject({ number: 12, title: "Fork PR" });
+        expect(requests[0]).toMatchObject({ projectId: PROJECT_ID });
+        expect(requests[0]).not.toHaveProperty("repository");
+
+        // Explicit upstream repository resolves on the project's host.
+        const upstreamListed = yield* harness.call("pull_request_list", {
+          repository: "pingdotgg/t3code",
+        });
+        expect(upstreamListed.pullRequests[0]).toMatchObject({ number: 900, title: "Upstream PR" });
+        expect(requests[1]).toMatchObject({
+          projectId: PROJECT_ID,
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+        });
+
+        // Malformed or host-prefixed targets fail before reaching PullRequestService.
+        for (const bad of [
+          "https://github.com/pingdotgg/t3code",
+          "github.com/pingdotgg/t3code",
+          "pingdotgg",
+          "../pingdotgg/t3code",
+          "pingdotgg/t3code?state=all",
+          "a/b/c",
+        ]) {
+          const error = yield* harness
+            .call("pull_request_list", { repository: bad })
+            .pipe(Effect.flip);
+          expect(error._tag, bad).toBe("PullRequestRepositoryInvalidError");
+        }
+        expect(requests).toHaveLength(2);
+
+        // A project without a recognised remote cannot infer a host for an explicit repository.
+        const noRemote = yield* makeHarness({
+          project: makeProject(null),
+          pullRequests: { list: () => Effect.die("must not list without host") },
+        });
+        const hostError = yield* noRemote
+          .call("pull_request_list", { repository: "pingdotgg/t3code" })
+          .pipe(Effect.flip);
+        expect(hostError._tag).toBe("PullRequestHostRequiredError");
+
+        // Outside-thread callers still hit the thread boundary.
+        const outside = yield* makeHarness({
+          project: forkProject,
+          scope: { thread: undefined },
+          pullRequests: { list: () => Effect.die("must not list outside thread") },
+        });
+        const threadError = yield* outside
+          .call("pull_request_list", { repository: "pingdotgg/t3code" })
+          .pipe(Effect.flip);
+        expect(threadError._tag).toBe("PullRequestThreadRequiredError");
+      }),
+    );
+
+    it.effect(
+      "opens a PR in an explicit upstream repository, links it, and rejects bad targets before pushing",
+      () =>
+        Effect.gen(function* () {
+          const createdInputs: Array<
+            Parameters<GitManager.GitManager["Service"]["createPullRequest"]>[0]
+          > = [];
+          const forkProject = makeProject({
+            canonicalKey: "github.com/stienswout/t3code",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "git@github.com:StiensWout/t3code.git",
+            },
+            provider: SourceControlProviderKind.make("github"),
+            displayName: "StiensWout/t3code",
+            owner: "StiensWout",
+            name: "t3code",
+          });
+          const harness = yield* makeHarness({
+            project: forkProject,
+            git: {
+              createPullRequest: (input) =>
+                Effect.sync(() => void createdInputs.push(input)).pipe(
+                  Effect.as({
+                    status: "created" as const,
+                    url: `https://github.com/${input.repository ?? "StiensWout/t3code"}/pull/99`,
+                    number: 99,
+                    baseBranch: "main",
+                    headBranch: "feat/upstream",
+                    title: input.title,
+                  }),
+                ),
+            },
+          });
+
+          const upstream = yield* harness.call("pull_request_create", {
+            repository: "pingdotgg/t3code",
+            title: "Target upstream",
+            body: "Opens against upstream.",
+          });
+          expect(upstream).toMatchObject({
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: 99,
+            url: "https://github.com/pingdotgg/t3code/pull/99",
+            created: true,
+          });
+          expect(createdInputs[0]).toMatchObject({ repository: "pingdotgg/t3code" });
+          expect(yield* Ref.get(harness.commands)).toMatchObject([
+            {
+              type: "thread.pull-request.link",
+              host: "github.com",
+              repository: "pingdotgg/t3code",
+              number: 99,
+              source: "created",
+            },
+          ]);
+
+          // Bad targets fail before GitManager.createPullRequest or push hooks run.
+          for (const bad of [
+            "https://github.com/pingdotgg/t3code",
+            "github.com/pingdotgg/t3code",
+            "pingdotgg",
+            "../evil/repo",
+            "pingdotgg/t3code#1",
+          ]) {
+            const error = yield* harness
+              .call("pull_request_create", {
+                repository: bad,
+                title: "Bad",
+                body: "Bad.",
+              })
+              .pipe(Effect.flip);
+            expect(error._tag, bad).toBe("PullRequestRepositoryInvalidError");
+          }
+          expect(createdInputs).toHaveLength(1);
+
+          // A project with no recognised remote refuses an explicit repository before pushing.
+          const noRemote = yield* makeHarness({
+            project: makeProject(null),
+            git: { createPullRequest: () => Effect.die("must not push") },
+          });
+          const hostError = yield* noRemote
+            .call("pull_request_create", {
+              repository: "pingdotgg/t3code",
+              title: "No remote",
+              body: "No remote.",
+            })
+            .pipe(Effect.flip);
+          expect(hostError._tag).toBe("PullRequestHostRequiredError");
+
+          // Read-only MCP clients cannot create PRs even with an explicit repository.
+          const readOnly = yield* makeHarness({
+            project: forkProject,
+            scope: {
+              client: {
+                sessionId: "client-1",
+                label: "Read-only client",
+                access: "read-only",
+              },
+            },
+            git: { createPullRequest: () => Effect.die("must not push for read-only client") },
+          });
+          const denied = yield* readOnly
+            .call("pull_request_create", {
+              repository: "pingdotgg/t3code",
+              title: "Denied",
+              body: "Denied.",
+            })
+            .pipe(Effect.flip);
+          expect(denied._tag).toBe("OrchestratorMcpFailure");
+        }),
     );
   });
 });

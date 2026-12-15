@@ -106,6 +106,7 @@ interface FakeProviderScenario {
   prListOtherwise?: ReadonlyArray<FakeChangeRequest>;
   /** Answers to listings that name a repository; the lists above answer the others. */
   prListByRepository?: Record<string, ReadonlyArray<FakeChangeRequest>>;
+  prListSequenceByRepository?: Record<string, ReadonlyArray<ReadonlyArray<FakeChangeRequest>>>;
   defaultBranch?: string;
   pullRequest?: FakeChangeRequest;
   repositoryCloneUrls?: Record<string, { url: string; sshUrl: string }>;
@@ -127,10 +128,12 @@ type FakeProviderCall =
       readonly headSelector: string;
       readonly state: string;
       readonly limit: number | undefined;
+      readonly repository?: string;
     }
   | {
       readonly operation: "createChangeRequest";
       readonly source: SourceControlRefSelector | undefined;
+      readonly target?: SourceControlRefSelector;
       readonly baseRefName: string;
       readonly headSelector: string;
       readonly title: string;
@@ -144,7 +147,7 @@ type FakeProviderCall =
       readonly force: boolean;
     }
   | { readonly operation: "getRepositoryCloneUrls"; readonly repository: string }
-  | { readonly operation: "getDefaultBranch" };
+  | { readonly operation: "getDefaultBranch"; readonly repository?: string };
 
 const listed = (calls: ReadonlyArray<FakeProviderCall>) =>
   calls.flatMap((call) => (call.operation === "listChangeRequests" ? [call] : []));
@@ -390,6 +393,12 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
       [...values],
     ]),
   );
+  const prListQueueByRepository = new Map(
+    Object.entries(scenario.prListSequenceByRepository ?? {}).map(([repository, values]) => [
+      repository,
+      [...values],
+    ]),
+  );
   const calls: FakeProviderCall[] = [];
 
   const record = (cwd: string, call: FakeProviderCall) =>
@@ -489,10 +498,13 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
           headSelector: input.headSelector,
           state: input.state,
           limit: input.limit,
+          ...(input.repository === undefined ? {} : { repository: input.repository }),
         }).pipe(
           Effect.map(() =>
             (input.repository !== undefined
-              ? (scenario.prListByRepository?.[input.repository] ?? [])
+              ? (prListQueueByRepository.get(input.repository)?.shift() ??
+                scenario.prListByRepository?.[input.repository] ??
+                [])
               : (prListQueueByHeadSelector.get(input.headSelector)?.shift() ??
                 scenario.prListByHeadSelector?.[input.headSelector] ??
                 prListQueue.shift() ??
@@ -506,6 +518,7 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
         record(input.cwd, {
           operation: "createChangeRequest",
           source: input.source,
+          ...(input.target === undefined ? {} : { target: input.target }),
           baseRefName: input.baseRefName,
           headSelector: input.headSelector,
           title: input.title,
@@ -513,7 +526,10 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
           ...(input.private === undefined ? {} : { private: input.private }),
         }),
       getDefaultBranch: (input) =>
-        record(input.cwd, { operation: "getDefaultBranch" }).pipe(
+        record(input.cwd, {
+          operation: "getDefaultBranch",
+          ...(input.repository === undefined ? {} : { repository: input.repository }),
+        }).pipe(
           Effect.map(() => {
             const value = (scenario.defaultBranch ?? "main").trim();
             return value.length > 0 ? value : null;
@@ -4387,6 +4403,151 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         { baseRefName: "main", headSelector: "octocat:topic" },
       ]);
     }),
+  );
+
+  it.effect(
+    "createPullRequest targets an explicit upstream repository with the fork head and rejects bad targets before pushing",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const forkDir = yield* createBareRemote();
+        const upstreamDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", forkDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        yield* runGit(repoDir, ["remote", "add", "pingdotgg", upstreamDir]);
+        yield* runGit(repoDir, ["push", "pingdotgg", "main"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:octocat/codething-mvp.git",
+          forkDir,
+        );
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "pingdotgg",
+          "git@github.com:pingdotgg/codething-mvp.git",
+          upstreamDir,
+        );
+        const heads = (dir: string) =>
+          runGit(dir, ["--git-dir=.", "for-each-ref", "--format=%(refname)", "refs/heads"]).pipe(
+            Effect.map((result) => result.stdout.trim().split("\n").filter(Boolean)),
+          );
+        const commit = (file: string) =>
+          Effect.gen(function* () {
+            NodeFS.writeFileSync(NodePath.join(repoDir, file), `${file}\n`);
+            yield* runGit(repoDir, ["add", file]);
+            yield* runGit(repoDir, ["commit", "-m", file]);
+          });
+
+        // Explicit upstream target pushes to origin (the fork) and opens against upstream with the fork head.
+        yield* runGit(repoDir, ["checkout", "-b", "feat/upstream"]);
+        yield* commit("upstream.txt");
+        const upstreamPr = {
+          number: 42,
+          title: "Upstream PR",
+          url: "https://github.com/pingdotgg/codething-mvp/pull/42",
+          baseRefName: "main",
+          headRefName: "feat/upstream",
+          headRepositoryNameWithOwner: "octocat/codething-mvp",
+          headRepositoryOwnerLogin: "octocat",
+          isCrossRepository: true,
+        };
+        const targeted = yield* makeManager({
+          providerScenario: {
+            prListSequenceByRepository: {
+              "pingdotgg/codething-mvp": [[], [upstreamPr]],
+            },
+          },
+        });
+        const result = yield* targeted.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          repository: "pingdotgg/codething-mvp",
+          title: "Upstream PR",
+          body: "Targets upstream.",
+        });
+        expect(result).toMatchObject({
+          status: "created",
+          number: 42,
+          url: "https://github.com/pingdotgg/codething-mvp/pull/42",
+          headBranch: "feat/upstream",
+        });
+        // Pushed to the fork only; upstream bare remote received no branch.
+        expect(yield* heads(forkDir)).toContain("refs/heads/feat/upstream");
+        expect(yield* heads(upstreamDir)).toEqual(["refs/heads/main"]);
+        expect(targeted.providerCalls).toContainEqual({
+          operation: "listChangeRequests",
+          headSelector: "octocat:feat/upstream",
+          state: "open",
+          limit: 100,
+          repository: "pingdotgg/codething-mvp",
+        });
+        expect(targeted.providerCalls).toContainEqual({
+          operation: "createChangeRequest",
+          source: {
+            repository: "octocat/codething-mvp",
+            owner: "octocat",
+            refName: "feat/upstream",
+          },
+          target: {
+            repository: "pingdotgg/codething-mvp",
+            refName: "main",
+          },
+          baseRefName: "main",
+          headSelector: "octocat:feat/upstream",
+          title: "Upstream PR",
+          draft: undefined,
+        });
+
+        // Default routing without `repository` stays on the fork with a same-repo head.
+        yield* runGit(repoDir, ["checkout", "-b", "feat/default", "main"]);
+        yield* commit("default.txt");
+        const defaulted = yield* makeManager({
+          providerScenario: { prListSequence: [[], []] },
+        });
+        yield* defaulted.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Default PR",
+          body: "Default target.",
+        });
+        const defaultCreate = defaulted.providerCalls.find(
+          (call) => call.operation === "createChangeRequest",
+        );
+        expect(defaultCreate).toMatchObject({
+          baseRefName: "main",
+          headSelector: "feat/default",
+        });
+        expect(defaultCreate).not.toHaveProperty("target");
+
+        // Bad targets fail before pushing anything to origin.
+        yield* runGit(repoDir, ["checkout", "-b", "feat/bad-target", "main"]);
+        yield* commit("bad.txt");
+        const rejected = yield* makeManager({
+          providerScenario: {
+            privateRemote: { url: forkDir, repository: "octocat/codething-mvp-private" },
+          },
+        });
+        for (const bad of [
+          { repository: "https://github.com/pingdotgg/codething-mvp" },
+          { repository: "github.com/pingdotgg/codething-mvp" },
+          { repository: "pingdotgg/codething-mvp", private: true },
+        ]) {
+          const error = yield* Effect.flip(
+            rejected.manager.createPullRequest({
+              cwd: repoDir,
+              projectId: ProjectId.make("project-1"),
+              title: "Bad",
+              body: "Bad.",
+              ...bad,
+            }),
+          );
+          expect(error.message).toContain("Nothing was pushed");
+        }
+        expect(yield* heads(forkDir)).not.toContain("refs/heads/feat/bad-target");
+        expect(rejected.providerCalls).toEqual([]);
+      }),
   );
 
   it.effect("generates PR content from the created worktree's selected remote base", () =>

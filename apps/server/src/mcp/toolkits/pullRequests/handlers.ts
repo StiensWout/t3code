@@ -34,7 +34,12 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
-import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
+import {
+  PullRequestRepositoryInvalidError,
+  resolveRepositoryTarget,
+  resolveTarget,
+  type ResolvedTarget,
+} from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
@@ -939,6 +944,32 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  const resolveMultiRepoSelector = (repository: string) => {
+    const candidate = repository.trim();
+    if (
+      /[\u0000-\u001f\u007f?#\\:]/u.test(candidate) ||
+      candidate.startsWith("/") ||
+      candidate.endsWith("/") ||
+      !candidate.includes("/") ||
+      candidate.startsWith("-") ||
+      candidate
+        .split("/")
+        .some((segment) => segment.length === 0 || segment === "." || segment === "..")
+    ) {
+      return Effect.fail(new PullRequestRepositoryInvalidError({}));
+    }
+    return Effect.succeed(candidate);
+  };
+
+  const resolveProjectRepository = Effect.fn("PullRequestsToolkit.resolveProjectRepository")(
+    function* (repository: string, project: OrchestrationProjectShell) {
+      if (project.repositoryIdentity == null && (project.trackedFolders?.length ?? 0) > 0) {
+        return { host: undefined, repository: yield* resolveMultiRepoSelector(repository) };
+      }
+      return yield* resolveRepositoryTarget(repository, project);
+    },
+  );
+
   const linkToThread = Effect.fn("PullRequestsToolkit.linkToThread")(function* (
     thread: OrchestrationV2ThreadShell,
     target: ResolvedTarget,
@@ -1257,9 +1288,25 @@ const make = Effect.gen(function* () {
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined);
+        let target: { readonly host: string | undefined; readonly repository: string } | undefined;
+        if (input.repository !== undefined) {
+          const project = yield* projectOf(thread, PullRequestForgeError);
+          if (project === undefined) {
+            return yield* new PullRequestProjectNotFoundError({
+              repository: input.repository,
+            });
+          }
+          target = yield* resolveProjectRepository(input.repository, project);
+        }
         const listed = yield* pullRequests
           .list({
             projectId: thread.projectId,
+            ...(target === undefined
+              ? {}
+              : {
+                  ...(target.host === undefined ? {} : { host: target.host }),
+                  repository: target.repository,
+                }),
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,
@@ -1307,9 +1354,15 @@ const make = Effect.gen(function* () {
           Effect.mapError(projectUnreadable),
         );
         if (project === undefined) {
-          return yield* new PullRequestProjectNotFoundError({ repository: "" });
+          return yield* new PullRequestProjectNotFoundError({
+            repository: input.repository ?? "",
+          });
         }
         const cwd = yield* pullRequestCwd(thread, project);
+        const targetRepository =
+          input.repository === undefined
+            ? undefined
+            : (yield* resolveProjectRepository(input.repository, project)).repository;
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1319,6 +1372,7 @@ const make = Effect.gen(function* () {
             .createPullRequest({
               cwd,
               headBranch: input.head,
+              repository: targetRepository,
               projectId: project.id,
               title: input.title,
               body: input.body,

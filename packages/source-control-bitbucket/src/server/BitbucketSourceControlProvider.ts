@@ -55,6 +55,7 @@ export const make = Effect.gen(function* () {
             ...(source ? { source } : {}),
             state: input.state,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.repository !== undefined ? { repository: input.repository } : {}),
           })
           .pipe(
             Effect.map((items) => items.map(toChangeRequest)),
@@ -169,6 +170,7 @@ export const make = Effect.gen(function* () {
           .getDefaultBranch({
             cwd: input.cwd,
             ...(input.context ? { context: input.context } : {}),
+            ...(input.repository !== undefined ? { repository: input.repository } : {}),
           })
           .pipe(
             Effect.mapError(

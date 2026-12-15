@@ -708,7 +708,9 @@ export const make = Effect.gen(function* () {
       input.repository === undefined
         ? base
         : parseGitHubRepositorySelector(input.repository, base.host);
-    if (locator === null) return yield* failure(`${input.repository} is not a GitHub repository.`);
+    if (locator === null || locator.host !== base.host) {
+      return yield* failure(`${input.repository} is not a GitHub repository on ${base.host}.`);
+    }
     const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 100);
     const ownerMatch = /^([^:/\s]+):(.+)$/u.exec(input.headSelector.trim());
     const headRefName = ownerMatch?.[2] ?? input.headSelector.trim();
@@ -1214,7 +1216,16 @@ export const make = Effect.gen(function* () {
     createsDraftChangeRequests: true,
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
-        const locator = yield* resolveRepository(input);
+        const base = yield* resolveRepository(input);
+        const locator =
+          input.target?.repository === undefined
+            ? base
+            : parseGitHubRepositorySelector(input.target.repository, base.host);
+        if (locator === null || locator.host !== base.host) {
+          return yield* failure(
+            `${input.target?.repository} is not a GitHub repository on ${base.host}.`,
+          );
+        }
         const body = yield* fileSystem
           .readFileString(input.bodyFile)
           .pipe(
@@ -1231,7 +1242,7 @@ export const make = Effect.gen(function* () {
             path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}/pulls`,
             // Explicitly allow maintainer edits to match gh; the API default is undocumented.
             body: {
-              base: input.baseRefName,
+              base: input.target?.refName ?? input.baseRefName,
               head: input.headSelector,
               title: input.title,
               body,
@@ -1337,11 +1348,18 @@ export const make = Effect.gen(function* () {
     ),
     getDefaultBranch: Effect.fn("GitHubSourceControlProvider.getDefaultBranch")(
       function* (input) {
-        const locator = yield* resolveRepository({
+        const base = yield* resolveRepository({
           cwd: input.cwd,
           host: contextHost(input.context),
           context: input.context,
         });
+        const locator =
+          input.repository === undefined
+            ? base
+            : parseGitHubRepositorySelector(input.repository, base.host);
+        if (locator === null || locator.host !== base.host) {
+          return yield* failure(`${input.repository} is not a GitHub repository on ${base.host}.`);
+        }
         const repository = yield* readRepository(locator);
         const branch = trimAsciiWhitespace(repository.default_branch ?? "");
         return branch.length > 0 ? branch : null;

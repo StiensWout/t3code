@@ -355,6 +355,7 @@ export class GitLabCli extends Context.Service<
 
     readonly getDefaultBranch: (input: {
       readonly cwd: string;
+      readonly repository?: string;
     }) => Effect.Effect<string | null, GitLabCliError>;
 
     readonly checkoutMergeRequest: (input: {
@@ -862,10 +863,16 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
-      let project = ":fullpath";
+      const targetProjectPath = input.target?.repository
+        ? encodeURIComponent(input.target.repository)
+        : ":fullpath";
+      let project = targetProjectPath;
       let targetProjectId: number | undefined;
       if (input.source?.repository || input.source?.owner) {
-        const result = yield* execute({ cwd: input.cwd, args: ["api", "projects/:fullpath"] });
+        const result = yield* execute({
+          cwd: input.cwd,
+          args: ["api", `projects/${targetProjectPath}`],
+        });
         const targetProject = yield* decodeGitLabMergeRequestProject(result.stdout).pipe(
           Effect.mapError(
             (cause) =>
@@ -905,9 +912,10 @@ export const make = Effect.gen(function* () {
       });
     }),
     getDefaultBranch: Effect.fn("GitLabCli.getDefaultBranch")(function (input) {
+      const projectPath = input.repository ? encodeURIComponent(input.repository) : ":fullpath";
       return execute({
         cwd: input.cwd,
-        args: ["api", "projects/:fullpath"],
+        args: ["api", `projects/${projectPath}`],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>

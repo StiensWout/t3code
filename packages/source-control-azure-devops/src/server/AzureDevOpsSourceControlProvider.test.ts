@@ -156,3 +156,49 @@ it.effect.each([
     ),
   );
 });
+
+it.effect("refuses cross-repository PR creation and listing outside the checkout", () => {
+  const run = vi.fn<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>(() =>
+    Effect.die("must not call az"),
+  );
+  const support = Layer.mergeAll(
+    TestSourceControlHost.layer({ process: { run } }),
+    NodeServices.layer,
+  );
+  const context = {
+    provider: {
+      kind: SourceControlProviderKind.make("azure-devops"),
+      name: "Azure DevOps",
+      baseUrl: "https://dev.azure.com",
+    },
+    remoteName: "origin",
+    remoteUrl: "https://dev.azure.com/acme/project/_git/fork",
+  };
+  return Effect.gen(function* () {
+    const provider = yield* AzureDevOpsSourceControlProvider.make;
+    const createError = yield* provider
+      .createChangeRequest({
+        cwd: "/repo",
+        context,
+        baseRefName: "main",
+        headSelector: "feat/x",
+        target: { repository: "acme/project/_git/upstream", refName: "main" },
+        title: "Cross-repo",
+        bodyFile: "/tmp/body.md",
+      })
+      .pipe(Effect.flip);
+    assert.include(createError.detail, "only target this checkout's repository");
+
+    const listError = yield* provider
+      .listChangeRequests({
+        cwd: "/repo",
+        context,
+        headSelector: "feat/x",
+        state: "open",
+        repository: "acme/project/_git/upstream",
+      })
+      .pipe(Effect.flip);
+    assert.include(listError.detail, "only target this checkout's repository");
+    assert.strictEqual(run.mock.calls.length, 0);
+  }).pipe(Effect.provide(AzureDevOpsCli.layer.pipe(Layer.provideMerge(support))));
+});

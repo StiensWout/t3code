@@ -360,6 +360,7 @@ export class BitbucketApi extends Context.Service<
       readonly source?: SourceControlProvider.SourceControlRefSelector;
       readonly state: "open" | "closed" | "merged" | "all";
       readonly limit?: number;
+      readonly repository?: string;
     }) => Effect.Effect<ReadonlyArray<NormalizedBitbucketPullRequestRecord>, BitbucketApiError>;
     readonly getPullRequest: (input: {
       readonly cwd: string;
@@ -389,6 +390,7 @@ export class BitbucketApi extends Context.Service<
     readonly getDefaultBranch: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProvider.SourceControlProviderContext;
+      readonly repository?: string;
     }) => Effect.Effect<string | null, BitbucketApiError>;
     readonly checkoutPullRequest: (input: {
       readonly cwd: string;
@@ -1144,7 +1146,10 @@ export const make = Effect.gen(function* () {
       );
     }),
     createPullRequest: Effect.fn("BitbucketApi.createPullRequest")(function* (input) {
-      const repository = yield* resolveRepository(input);
+      const repository = yield* resolveRepository({
+        ...input,
+        ...(input.target?.repository ? { repository: input.target.repository } : {}),
+      });
       const description = yield* fileSystem.readFileString(input.bodyFile).pipe(
         Effect.mapError(
           (cause) =>
@@ -1156,6 +1161,11 @@ export const make = Effect.gen(function* () {
         ),
       );
       const sourceOwner = sourceWorkspace(input);
+      const sourceFullName = input.source?.repository?.includes("/")
+        ? input.source.repository
+        : sourceOwner
+          ? `${sourceOwner}/${input.source?.repository ?? repository.repoSlug}`
+          : undefined;
       const body = {
         title: input.title,
         description,
@@ -1163,10 +1173,10 @@ export const make = Effect.gen(function* () {
           branch: {
             name: SourceControlProvider.sourceBranch(input),
           },
-          ...(sourceOwner
+          ...(sourceFullName
             ? {
                 repository: {
-                  full_name: `${sourceOwner}/${input.source?.repository ?? repository.repoSlug}`,
+                  full_name: sourceFullName,
                 },
               }
             : {}),

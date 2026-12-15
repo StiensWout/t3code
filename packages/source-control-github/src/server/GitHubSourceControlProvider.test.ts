@@ -531,6 +531,101 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
       assert.isUndefined((yield* create).reason);
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
+
+  it.effect(
+    "opens a fork PR in an explicit target repository and rejects cross-host targets",
+    () => {
+      const restCalls: Array<{
+        readonly host: string;
+        readonly method?: string | undefined;
+        readonly path: string;
+        readonly body?: unknown;
+      }> = [];
+      const { layer } = harness({
+        remotes: remotesOutput(
+          ["origin", "git@github.com:octocat/t3code.git"],
+          ["pingdotgg", "git@github.com:pingdotgg/t3code.git"],
+        ),
+        api: {
+          rest: (input) => {
+            restCalls.push({
+              host: input.host,
+              method: input.method,
+              path: input.path,
+              body: input.body,
+            });
+            if (input.path === "repos/pingdotgg/t3code") {
+              return Effect.succeed({
+                status: 200,
+                headers: {},
+                truncated: false,
+                invalidUtf8: false,
+                body: JSON.stringify({
+                  full_name: "pingdotgg/t3code",
+                  html_url: "https://github.com/pingdotgg/t3code",
+                  ssh_url: "git@github.com:pingdotgg/t3code.git",
+                  default_branch: "develop",
+                }),
+              });
+            }
+            return Effect.succeed({
+              status: 201,
+              headers: {},
+              truncated: false,
+              invalidUtf8: false,
+              body: "{}",
+            });
+          },
+        },
+      });
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
+        yield* fs.writeFileString(bodyFile, "Upstream body");
+        const gh = yield* GitHubSourceControlProvider.make;
+
+        const defaultBranch = yield* gh.getDefaultBranch({
+          cwd: "/repo",
+          repository: "pingdotgg/t3code",
+        });
+        assert.strictEqual(defaultBranch, "develop");
+
+        yield* gh.createChangeRequest({
+          cwd: "/repo",
+          baseRefName: "main",
+          headSelector: "octocat:feat/target",
+          target: { repository: "pingdotgg/t3code", refName: "main" },
+          title: "Upstream PR",
+          bodyFile,
+        });
+        assert.deepStrictEqual(restCalls[1], {
+          host: "github.com",
+          method: "POST",
+          path: "repos/pingdotgg/t3code/pulls",
+          body: {
+            base: "main",
+            head: "octocat:feat/target",
+            title: "Upstream PR",
+            body: "Upstream body",
+            maintainer_can_modify: true,
+          },
+        });
+
+        const crossHost = yield* gh
+          .createChangeRequest({
+            cwd: "/repo",
+            baseRefName: "main",
+            headSelector: "octocat:feat/target",
+            target: { repository: "https://evil.test/pingdotgg/t3code", refName: "main" },
+            title: "Bad host",
+            bodyFile,
+          })
+          .pipe(Effect.flip);
+        assert.include(crossHost.detail, "not a GitHub repository on github.com");
+        assert.strictEqual(restCalls.length, 2);
+      }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
+    },
+  );
 });
 
 describe("GitHubSourceControlProvider.getChangeRequest", () => {

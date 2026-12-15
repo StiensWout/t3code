@@ -211,10 +211,7 @@ export class SourceControlProvider extends Context.Service<
       readonly headSelector: string;
       readonly state: ChangeRequestState | "all";
       readonly limit?: number;
-      /**
-       * `owner/name` to search instead of the repository `createChangeRequest` targets. Only a
-       * host with `createsChangeRequestsIn` can target another repository, so others ignore it.
-       */
+      /** `owner/name` (or nested path on hosts like GitLab) to search instead of the default target. */
       readonly repository?: string;
     }) => Effect.Effect<ReadonlyArray<ChangeRequest>, SourceControlProviderError>;
     readonly getChangeRequest: (input: {
@@ -251,6 +248,7 @@ export class SourceControlProvider extends Context.Service<
     readonly getDefaultBranch: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;
+      readonly repository?: string;
     }) => Effect.Effect<string | null, SourceControlProviderError>;
     readonly checkoutChangeRequest: (input: {
       readonly cwd: string;

@@ -263,3 +263,58 @@ it.effect.each([
     assert.deepStrictEqual(requests[0], ["api", "projects/:fullpath"]);
   }),
 );
+
+it.effect("creates a fork merge request against an explicit upstream target repository", () =>
+  Effect.gen(function* () {
+    const requests: Array<ReadonlyArray<string>> = [];
+    const host = TestSourceControlHost.layer({
+      process: {
+        run: (input) => {
+          requests.push(input.args);
+          if (requests.length === 1) {
+            assert.deepStrictEqual(input.args, ["api", "projects/upstream%2Fapp"]);
+            return Effect.succeed(processOutput(JSON.stringify({ id: 202, path: "app" })));
+          }
+          assert.deepStrictEqual(input.args, [
+            "api",
+            "--method",
+            "POST",
+            "projects/fork%2Fapp/merge_requests",
+            "--raw-field",
+            "source_branch=feature/upstream",
+            "--raw-field",
+            "target_branch=main",
+            "--raw-field",
+            "target_project_id=202",
+            "--raw-field",
+            "title=Target upstream",
+            "--field",
+            "description=@-",
+          ]);
+          return Effect.succeed(processOutput("{}"));
+        },
+      },
+    });
+    const provider = yield* GitLabSourceControlProvider.make.pipe(
+      Effect.provide(
+        Layer.merge(
+          host,
+          GitLabCli.layer.pipe(
+            Layer.provide(host),
+            Layer.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed("Body") })),
+          ),
+        ),
+      ),
+    );
+    yield* provider.createChangeRequest({
+      cwd: "/repo",
+      baseRefName: "main",
+      headSelector: "fork:feature/upstream",
+      source: { repository: "fork/app", owner: "fork", refName: "feature/upstream" },
+      target: { repository: "upstream/app", refName: "main" },
+      title: "Target upstream",
+      bodyFile: "/tmp/body.md",
+    });
+    assert.strictEqual(requests.length, 2);
+  }),
+);

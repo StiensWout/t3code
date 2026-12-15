@@ -594,6 +594,35 @@ it.effect("creates pull requests using the official REST payload shape", () => {
         branch: { name: "main" },
       },
     });
+
+    yield* bitbucket.createPullRequest({
+      cwd: "/repo",
+      baseBranch: "main",
+      headSelector: "fork:feature/provider",
+      source: { repository: "fork/custom-slug", owner: "fork", refName: "feature/provider" },
+      target: { repository: "upstream/t3code", refName: "main" },
+      title: "Upstream PR",
+      bodyFile,
+    });
+    const upstreamRequest = execute.mock.calls[1]?.[0];
+    assert.strictEqual(
+      upstreamRequest?.url,
+      "https://api.test.local/2.0/repositories/upstream/t3code/pullrequests",
+    );
+    const upstreamBody = (upstreamRequest?.body as { readonly body?: Uint8Array } | undefined)
+      ?.body;
+    assert.ok(upstreamBody);
+    assert.deepStrictEqual(JSON.parse(new TextDecoder().decode(upstreamBody)), {
+      title: "Upstream PR",
+      description: "PR body",
+      source: {
+        branch: { name: "feature/provider" },
+        repository: { full_name: "fork/custom-slug" },
+      },
+      destination: {
+        branch: { name: "main" },
+      },
+    });
   }).pipe(Effect.provide(layer));
 });
 

@@ -5,6 +5,7 @@ import { SourceControlProviderError, type ChangeRequest } from "@t3tools/contrac
 
 import * as AzureDevOpsChangeRequestTemplate from "./azureDevOpsChangeRequestTemplate.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import { definition } from "../shared/definition.ts";
 import * as AzureDevOpsCli from "./AzureDevOpsCli.ts";
 import type { NormalizedAzureDevOpsPullRequestRecord } from "./azureDevOpsPullRequests.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
@@ -99,6 +100,42 @@ export const make = Effect.gen(function* () {
   const azure = yield* AzureDevOpsCli.AzureDevOpsCli;
   const { git } = yield* SourceControlHost.SourceControlHost;
 
+  const requireCheckoutRepository = Effect.fn(
+    "AzureDevOpsSourceControlProvider.requireCheckoutRepository",
+  )(function* (
+    operation: "listChangeRequests" | "createChangeRequest",
+    input: {
+      readonly cwd: string;
+      readonly context?: SourceControlProvider.SourceControlProviderContext;
+      readonly headSelector: string;
+    },
+    requestedRepository: string | undefined,
+  ) {
+    if (requestedRepository === undefined) return;
+    const remoteUrl =
+      input.context?.remoteUrl ??
+      (yield* git.resolvePrimaryRemoteName(input.cwd).pipe(
+        Effect.flatMap((remote) => git.readConfigValue(input.cwd, `remote.${remote}.url`)),
+        Effect.orElseSucceed(() => null),
+      ));
+    const ownName = remoteUrl === null ? null : repositoryNameFromRemote(remoteUrl);
+    const ownKey =
+      remoteUrl === null ? null : definition.repositoryKeyFromRemote?.(remoteUrl)?.toLowerCase();
+    const requested = requestedRepository.trim().toLowerCase();
+    const matchesBareName =
+      ownName !== null && !requested.includes("/") && requested === ownName.toLowerCase();
+    const matchesCanonicalPath =
+      ownKey != null && ownKey.includes("/") && requested === ownKey.slice(ownKey.indexOf("/") + 1);
+    if (matchesBareName || matchesCanonicalPath) return;
+    return yield* new SourceControlProviderError({
+      provider: SourceControlProviderKind.make("azure-devops"),
+      operation,
+      cwd: input.cwd,
+      reference: SourceControlProvider.transportSafeSourceControlErrorValue(input.headSelector),
+      detail: "Azure DevOps pull requests can only target this checkout's repository.",
+    });
+  });
+
   return SourceControlProvider.SourceControlProvider.of({
     kind: SourceControlProviderKind.make("azure-devops"),
     // Azure lists fork pull requests by source branch with no owner filter, so read a full page.
@@ -126,9 +163,10 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => Option.none()),
     ),
     listChangeRequests: Effect.fn("AzureDevOpsSourceControlProvider.listChangeRequests")(
-      function (input) {
+      function* (input) {
+        yield* requireCheckoutRepository("listChangeRequests", input, input.repository);
         const source = SourceControlProvider.sourceControlRefFromInput(input);
-        return azure
+        return yield* azure
           .listPullRequests({
             cwd: input.cwd,
             ...remoteOf(input),
@@ -181,9 +219,10 @@ export const make = Effect.gen(function* () {
     ),
     createsDraftChangeRequests: true,
     createChangeRequest: Effect.fn("AzureDevOpsSourceControlProvider.createChangeRequest")(
-      function (input) {
+      function* (input) {
+        yield* requireCheckoutRepository("createChangeRequest", input, input.target?.repository);
         const source = SourceControlProvider.sourceControlRefFromInput(input);
-        return azure
+        return yield* azure
           .createPullRequest({
             cwd: input.cwd,
             ...remoteOf(input),

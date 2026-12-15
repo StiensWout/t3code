@@ -73,6 +73,69 @@ export interface ResolvedTarget {
   readonly url: string;
 }
 
+export interface ResolvedRepositoryTarget {
+  readonly host: string;
+  readonly repository: string;
+  readonly kind: SourceControlProviderKind;
+}
+
+const CONTROL_OR_URL_META = /[\u0000-\u001f\u007f?#\\:]/u;
+const SIMPLE_SEGMENT = /^[\w.-]+$/u;
+const TANSTACK_OWNER_SEGMENT = /^@?[\w.-]+$/u;
+
+export function isValidRepositoryPathForKind(
+  kind: SourceControlProviderKind,
+  repository: string,
+  host?: string,
+): boolean {
+  if (repository.length === 0 || CONTROL_OR_URL_META.test(repository)) return false;
+  if (kind !== "azure-devops" && /\s/u.test(repository)) return false;
+  if (repository.startsWith("/") || repository.endsWith("/")) return false;
+  const segments = repository.split("/");
+  if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) {
+    return false;
+  }
+  if (segments[0]!.startsWith("-")) return false;
+
+  switch (kind) {
+    case "github":
+    case "bitbucket":
+    case "forgejo":
+    case "cursor-origin":
+      return segments.length === 2 && segments.every((segment) => SIMPLE_SEGMENT.test(segment));
+    case "tanstack-source":
+      return (
+        segments.length === 2 &&
+        TANSTACK_OWNER_SEGMENT.test(segments[0]!) &&
+        segments[0] !== "@." &&
+        segments[0] !== "@.." &&
+        SIMPLE_SEGMENT.test(segments[1]!)
+      );
+    case "gitcafe":
+      return segments.length === 2;
+    case "gitlab": {
+      if (segments.length < 2) return false;
+      const first = segments[0]!.toLowerCase();
+      if (
+        segments.length >= 3 &&
+        ((host !== undefined && first === host.toLowerCase()) ||
+          sourceControlDefinitions.findByPublicHost(first) !== undefined)
+      ) {
+        return false;
+      }
+      return true;
+    }
+    case "azure-devops":
+      return (
+        segments.length >= 4 &&
+        segments.at(-2) === "_git" &&
+        segments.every((segment) => segment.trim() === segment && !/[\r\n]/u.test(segment))
+      );
+    default:
+      return false;
+  }
+}
+
 function projectHostAndProvider(project: OrchestrationProjectShell | undefined): {
   readonly host: string | null;
   readonly kind: SourceControlProviderKind | null;
@@ -92,6 +155,54 @@ function hasKnownForge(host: string, project: OrchestrationProjectShell | undefi
   const projectHost = projectHostAndProvider(project);
   return projectHost.kind !== "unknown" && projectHost.host?.toLowerCase() === host;
 }
+
+/**
+ * Resolves and validates a `repository` selector (`owner/repo`, without host) against the
+ * project's host and forge definition, matching `pull_request_read`'s convention.
+ */
+export const resolveRepositoryTarget = Effect.fn("PullRequestsToolkit.resolveRepositoryTarget")(
+  function* (inputRepository: string, project: OrchestrationProjectShell | undefined) {
+    const trimmed = inputRepository.trim();
+    const own =
+      project?.repositoryIdentity == null || trimmed.includes("/")
+        ? null
+        : pullRequestSyncKey(
+            {
+              projectId: project.id,
+              repository: trimmed,
+              number: 1,
+            },
+            project.repositoryIdentity,
+          );
+    const projectHost = projectHostAndProvider(project);
+    const host = (own?.host ?? projectHost.host)?.toLowerCase();
+    if (host === undefined) {
+      return yield* new PullRequestHostRequiredError({});
+    }
+    const repository = (own?.repository ?? trimmed).toLowerCase();
+    const recognizedKind = sourceControlDefinitions.recognizeRemote(`https://${host}`)?.kind;
+    const kind =
+      sourceControlDefinitions.findByPublicHost(host)?.kind ??
+      (recognizedKind === "gitcafe" ? recognizedKind : projectHost.kind);
+    const definition = kind === null ? null : sourceControlDefinitions.get(kind);
+    if (definition === null || definition.kind === "unknown") {
+      return yield* new PullRequestUrlUnavailableError({});
+    }
+    if (!isValidRepositoryPathForKind(definition.kind, repository, host)) {
+      return yield* new PullRequestRepositoryInvalidError({});
+    }
+    const url = definition.changeRequestUrl({
+      host,
+      repository,
+      number: 1,
+      remoteUrl: project?.repositoryIdentity?.locator.remoteUrl,
+    });
+    if (url === null) {
+      return yield* new PullRequestRepositoryInvalidError({});
+    }
+    return { host, repository, kind: definition.kind } satisfies ResolvedRepositoryTarget;
+  },
+);
 
 export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(function* (
   input: PullRequestTarget,

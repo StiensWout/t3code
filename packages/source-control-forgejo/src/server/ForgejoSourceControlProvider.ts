@@ -480,6 +480,7 @@ export const make = Effect.gen(function* () {
     listChangeRequests: Effect.fn("ForgejoSourceControlProvider.listChangeRequests")(
       function* (input) {
         const repo = yield* cli.resolveRepository(input);
+        const targetRepository = input.repository ?? repo.repository;
         const source = SourceControlProvider.sourceControlRefFromInput(input);
         const branch = SourceControlProvider.sourceBranch(input);
         const limit = input.limit ?? 20;
@@ -500,7 +501,7 @@ export const make = Effect.gen(function* () {
           }
           return results;
         };
-        const key = `${repo.baseUrl}\n${repo.repository}`;
+        const key = `${repo.baseUrl}\n${targetRepository}`;
         let unfiltered = unfilteredPulls.get(key);
         let firstPage: ReadonlyArray<ForgejoPull> | undefined;
         if (!unfiltered) {
@@ -509,7 +510,7 @@ export const make = Effect.gen(function* () {
             const items = yield* request(
               {
                 ...input,
-                path: `${repositoryPath(repo.repository)}/pulls?state=${input.state === "merged" ? "closed" : input.state}&head=${encodeURIComponent(branch)}&sort=recentupdate&limit=50&page=${page}`,
+                path: `${repositoryPath(targetRepository)}/pulls?state=${input.state === "merged" ? "closed" : input.state}&head=${encodeURIComponent(branch)}&sort=recentupdate&limit=50&page=${page}`,
               },
               Schema.Array(ForgejoPullRequestSchema),
             );
@@ -531,7 +532,7 @@ export const make = Effect.gen(function* () {
           if (!unfiltered) return results.slice(0, limit);
         }
         const pulls = yield* unfiltered.lock.withPermits(1)(
-          readUnfilteredPulls(input, repo.repository, unfiltered, firstPage),
+          readUnfilteredPulls(input, targetRepository, unfiltered, firstPage),
         );
         const candidates = matching(pulls.values()).toSorted(
           (left, right) =>
@@ -547,7 +548,7 @@ export const make = Effect.gen(function* () {
           const current = yield* request(
             {
               ...input,
-              path: `${repositoryPath(repo.repository)}/pulls/${candidate.number}`,
+              path: `${repositoryPath(targetRepository)}/pulls/${candidate.number}`,
             },
             ForgejoPullRequestSchema,
           ).pipe(
@@ -646,8 +647,9 @@ export const make = Effect.gen(function* () {
     getDefaultBranch: Effect.fn("ForgejoSourceControlProvider.getDefaultBranch")(
       function* (input) {
         const repo = yield* cli.resolveRepository(input);
+        const targetRepository = input.repository ?? repo.repository;
         return (
-          (yield* request({ ...input, path: repositoryPath(repo.repository) }, RepositorySchema))
+          (yield* request({ ...input, path: repositoryPath(targetRepository) }, RepositorySchema))
             .default_branch ?? null
         );
       },

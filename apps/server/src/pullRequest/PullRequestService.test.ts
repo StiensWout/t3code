@@ -3992,3 +3992,93 @@ it.effect(
       assert.strictEqual(summaryReads, readsBeforeV3 + 1);
     }),
 );
+
+it.effect(
+  "lists PRs in an explicit repository on the project's host and enforces provider boundaries",
+  () =>
+    Effect.gen(function* () {
+      const requestedRepos: Array<string> = [];
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p-fork",
+            title: "Fork",
+            workspaceRoot: "/repo/fork",
+            repository: "StiensWout/t3code",
+          }),
+          project({
+            id: "p-azure",
+            title: "Azure Fork",
+            workspaceRoot: "/repo/azure",
+            provider: "azure-devops",
+            host: "dev.azure.com",
+            repository: "contoso/proj/_git/fork",
+            remoteUrl: "https://dev.azure.com/contoso/proj/_git/fork",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequests: (input) =>
+              Effect.sync(() => {
+                requestedRepos.push(input.repository);
+                const isUpstream = input.repository.toLowerCase() === "pingdotgg/t3code";
+                return {
+                  items: [
+                    {
+                      ...changeRequest(isUpstream ? 500 : 12, "2026-12-14T00:00:00Z"),
+                      title: isUpstream ? "Upstream" : "Fork",
+                    },
+                  ],
+                  truncated: true,
+                  continues: true,
+                };
+              }),
+          }),
+          fakePullRequestProvider(SourceControlProviderKind.make("azure-devops"), {
+            repositoryKey: ({ canonicalKey }) => canonicalKey,
+            listChangeRequests: () =>
+              Effect.succeed({ items: [], truncated: false, continues: false }),
+          }),
+        ],
+      });
+
+      // Default listing queries the fork project's own repository.
+      const forkList = yield* service.list({ state: "open", projectId: "p-fork" as ProjectId });
+      assert.strictEqual(forkList.entries[0]?.repository, "StiensWout/t3code");
+      assert.isTrue("github.com stienswout/t3code" in forkList.nextCursors);
+
+      // Explicit upstream listing uses a separate cache entry and cursor key.
+      const upstreamList = yield* service.list({
+        state: "open",
+        projectId: "p-fork" as ProjectId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+      });
+      assert.strictEqual(upstreamList.entries[0]?.repository, "pingdotgg/t3code");
+      assert.strictEqual(upstreamList.entries[0]?.number, 500);
+      assert.isTrue("github.com pingdotgg/t3code" in upstreamList.nextCursors);
+      assert.deepStrictEqual(requestedRepos, ["StiensWout/t3code", "pingdotgg/t3code"]);
+
+      // Without host, an explicit repository outside the selected project is refused.
+      const missingHost = yield* service
+        .list({
+          state: "open",
+          projectId: "p-fork" as ProjectId,
+          repository: "pingdotgg/t3code",
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(missingHost._tag, "PullRequestOperationError");
+
+      // Providers that require a matching checkout (Azure DevOps) reject unchecked-out repos.
+      const missingCheckout = yield* service
+        .list({
+          state: "open",
+          projectId: "p-azure" as ProjectId,
+          host: "dev.azure.com",
+          repository: "contoso/proj/_git/upstream",
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(missingCheckout._tag, "PullRequestUnavailableError");
+      assert.strictEqual(missingCheckout.reason, "repository-without-project");
+    }),
+);
