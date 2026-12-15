@@ -1,4 +1,6 @@
 import {
+  type AuthMcpClientAccess,
+  IsoDateTime,
   ModelSelection,
   NonNegativeInt,
   OrchestratorMcpFailure,
@@ -7,6 +9,8 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
+  ProjectTrackedFolders,
+  RepositoryIdentity,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -183,11 +187,19 @@ const ToolResult = Schema.Struct({
 
 const decodeToolResult = Schema.decodeUnknownEffect(ToolResult);
 
+export const ProjectListItem = Schema.Struct({
+  id: ProjectId,
+  title: Schema.String,
+  workspaceRoot: Schema.String,
+  repositoryIdentity: Schema.optional(Schema.NullOr(RepositoryIdentity)),
+  trackedFolders: Schema.optional(ProjectTrackedFolders),
+  archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type ProjectListItem = typeof ProjectListItem.Type;
+
 const ProjectListResult = Schema.Struct({
-  projects: Schema.Array(
-    Schema.Struct({ id: ProjectId, title: Schema.String, workspaceRoot: Schema.String }),
-  ),
-  nextCursor: Schema.NullOr(Schema.Int),
+  projects: Schema.Array(ProjectListItem),
+  nextCursor: Schema.NullOr(NonNegativeInt),
 });
 
 const ThreadLaunchResult = Schema.Struct({
@@ -267,6 +279,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly baseDir: Option.Option<string>;
     readonly json: boolean;
     readonly clientLabel?: string;
+    readonly access?: AuthMcpClientAccess;
   },
   run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
 ) {
@@ -285,7 +298,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
         label: flags.clientLabel ?? "t3 thread cli",
         // The CLI runs as the machine's owner. New threads still start at
         // the project's default mode, never at this ceiling by default.
-        access: "full-access",
+        access: flags.access ?? "full-access",
         peerLink: false,
         client: { deviceType: "bot" },
       }),
@@ -324,8 +337,11 @@ const readMessageArgument = Effect.fn("cli.thread.readMessage")(function* (argum
   return text;
 });
 
-const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (tools: ThreadTools) {
-  const projects: Array<(typeof ProjectListResult.Type)["projects"][number]> = [];
+export const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (
+  tools: ThreadTools,
+) {
+  const projects: Array<ProjectListItem> = [];
+  const seen = new Set<ProjectId>();
   let cursor: number | null = 0;
   while (cursor !== null) {
     const page: typeof ProjectListResult.Type = yield* tools.call(
@@ -333,7 +349,18 @@ const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (tools
       { cursor, limit: 100 },
       ProjectListResult,
     );
-    projects.push(...page.projects);
+    for (const project of page.projects) {
+      if (seen.has(project.id)) continue;
+      seen.add(project.id);
+      projects.push(project);
+    }
+    if (page.nextCursor !== null && page.nextCursor <= cursor) {
+      return yield* new ThreadToolFailedError({
+        tool: "t3_project_list",
+        detail:
+          "The server sent an unexpected t3_project_list result. Update the t3 CLI to match the server.",
+      });
+    }
     cursor = page.nextCursor;
   }
   return projects;

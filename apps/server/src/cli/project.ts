@@ -7,8 +7,10 @@ import {
   type ProjectMutation,
   type ProjectSnapshot,
   ProjectId,
+  type RepositoryIdentity,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { normalizeFileMetadataPath } from "@t3tools/shared/path";
 import * as Console from "effect/Console";
@@ -42,6 +44,14 @@ import { discoverFolders, mergeProjectFolders } from "../workspace/WorkspaceFold
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { type CliAuthLocationFlags, projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as RunningServer from "./runningServer.ts";
+import {
+  jsonFlag,
+  listAllProjects,
+  printJson,
+  type ProjectListItem,
+  reportThreadErrors,
+  withThreadTools,
+} from "./thread.ts";
 
 type ProjectMutationTarget = {
   readonly id: ProjectId;
@@ -690,7 +700,81 @@ const projectRenameCommand = Command.make("rename", {
   ),
 );
 
+const sanitizeRepositoryIdentity = (
+  identity: RepositoryIdentity | null | undefined,
+): RepositoryIdentity | null => {
+  if (identity == null) return null;
+  const origin =
+    identity.origin === undefined
+      ? undefined
+      : {
+          ...identity.origin,
+          ...(identity.origin.remoteUrl === undefined
+            ? {}
+            : { remoteUrl: withoutRemoteUrlCredentials(identity.origin.remoteUrl) }),
+        };
+  return {
+    ...identity,
+    locator: {
+      ...identity.locator,
+      remoteUrl: withoutRemoteUrlCredentials(identity.locator.remoteUrl),
+    },
+    ...(identity.webUrl === undefined
+      ? {}
+      : { webUrl: withoutRemoteUrlCredentials(identity.webUrl) }),
+    ...(origin === undefined ? {} : { origin }),
+  };
+};
+
+const toListedProject = (project: ProjectListItem) => ({
+  id: project.id,
+  title: project.title,
+  workspaceRoot: project.workspaceRoot,
+  repositoryIdentity: sanitizeRepositoryIdentity(project.repositoryIdentity),
+  trackedFolders: project.trackedFolders ?? [],
+  archivedAt: project.archivedAt ?? null,
+});
+
+const projectListCommand = Command.make("list", {
+  ...projectLocationFlags,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("List projects on the running server."),
+  Command.withHandler((flags) =>
+    withThreadTools(
+      { ...flags, clientLabel: "t3 project cli", access: "read-only" },
+      Effect.fn("cli.project.list")(function* (tools) {
+        const projects = (yield* listAllProjects(tools)).map(toListedProject);
+        if (flags.json) {
+          return yield* printJson(projects);
+        }
+        for (const project of projects) {
+          yield* Console.log(
+            [
+              project.id,
+              project.title,
+              project.workspaceRoot,
+              ...(project.repositoryIdentity === null
+                ? []
+                : [project.repositoryIdentity.canonicalKey]),
+              ...(project.archivedAt === null ? [] : ["(archived)"]),
+            ].join("  "),
+          );
+          for (const folder of project.trackedFolders) {
+            yield* Console.log(`  ${folder.name}  ${folder.path}`);
+          }
+        }
+      }),
+    ).pipe(reportThreadErrors),
+  ),
+);
+
 export const projectCommand = Command.make("project").pipe(
   Command.withDescription("Manage projects."),
-  Command.withSubcommands([projectAddCommand, projectRemoveCommand, projectRenameCommand]),
+  Command.withSubcommands([
+    projectListCommand,
+    projectAddCommand,
+    projectRemoveCommand,
+    projectRenameCommand,
+  ]),
 );

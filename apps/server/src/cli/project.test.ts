@@ -11,25 +11,29 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2AppThread,
-  type ProjectId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Stream from "effect/Stream";
+import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { cli } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
+import { AcpMcpBridgeError, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -47,6 +51,7 @@ import {
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { ThreadToolSessionConnector } from "./thread.ts";
 
 const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
@@ -611,4 +616,326 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         }),
     );
   },
+);
+
+const persistLiveProjectServer = Effect.fn("ProjectCliTest.persistLiveProjectServer")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-project-list-" });
+  yield* persistServerRuntimeState({
+    path: path.join(baseDir, "userdata", "server-runtime.json"),
+    state: yield* makePersistedServerRuntimeState({
+      config: { host: "127.0.0.1", devUrl: undefined },
+      port: 3_773,
+    }),
+  });
+  return baseDir;
+});
+
+const provideProjectListSession = (call: McpToolSession["call"]) =>
+  Effect.provideService(ThreadToolSessionConnector, () => Effect.succeed({ call }));
+
+const projectListTestLayer = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+);
+
+it.effect("project list prints [] with --json and nothing in text mode when empty", () =>
+  Effect.gen(function* () {
+    const baseDir = yield* persistLiveProjectServer();
+    const calls: Array<{
+      readonly tool: string;
+      readonly args: Readonly<Record<string, unknown>>;
+    }> = [];
+    const withSession = provideProjectListSession((tool, args) => {
+      calls.push({ tool, args });
+      if (tool !== "t3_project_list") return Effect.die(`unexpected ${tool} call`);
+      return Effect.succeed({ structuredContent: { projects: [], nextCursor: null } });
+    });
+
+    yield* runCli(["project", "list", "--json", "--base-dir", baseDir]).pipe(withSession);
+    assert.deepStrictEqual(yield* TestConsole.logLines, ["[]"]);
+    assert.deepStrictEqual(yield* TestConsole.errorLines, []);
+
+    const linesBefore = (yield* TestConsole.logLines).length;
+    yield* runCli(["project", "list", "--base-dir", baseDir]).pipe(withSession);
+    assert.deepStrictEqual((yield* TestConsole.logLines).slice(linesBefore), []);
+    assert.deepStrictEqual(yield* TestConsole.errorLines, []);
+    assert.deepStrictEqual(calls, [
+      { tool: "t3_project_list", args: { cursor: 0, limit: 100 } },
+      { tool: "t3_project_list", args: { cursor: 0, limit: 100 } },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(projectListTestLayer)),
+);
+
+it.effect(
+  "project list pages all results, deduplicates shifted pages, strips credentials, and omits settings",
+  () =>
+    Effect.gen(function* () {
+      const baseDir = yield* persistLiveProjectServer();
+      const alpha = {
+        id: ProjectId.make("project-alpha"),
+        title: "Alpha",
+        workspaceRoot: "/workspaces/alpha",
+        repositoryIdentity: {
+          canonicalKey: "github.com/org/alpha",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://oauth2:ghp_secret@github.com/org/alpha.git?token=leak",
+          },
+          webUrl: "https://user:pass@github.com/org/alpha?secret=1",
+          rootPath: "/workspaces/alpha",
+          displayName: "org/alpha",
+          provider: "github",
+          owner: "org",
+          name: "alpha",
+          origin: {
+            canonicalKey: "github.com/fork/alpha",
+            remoteUrl: "https://user:forksecret@github.com/fork/alpha.git",
+            displayName: "fork/alpha",
+          },
+        },
+        faviconPath: "/workspaces/alpha/favicon.ico",
+        projectIcon: { kind: "emoji", emoji: "🚀" },
+        defaultModelSelection: { instanceId: "codex", model: "gpt-5" },
+        defaultThreadEnvMode: "worktree",
+        autoPull: true,
+        scripts: [
+          {
+            id: "dev",
+            name: "Dev",
+            command: "API_TOKEN=supersecret npm run dev",
+            icon: "play",
+            runOnWorktreeCreate: false,
+          },
+        ],
+        trackedFolders: [
+          { path: "/workspaces/alpha/api", name: "api", discovered: true },
+          { path: "/workspaces/shared", name: "shared" },
+        ],
+        pinnedAt: "2026-01-02T00:00:00.000Z",
+        archivedAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-03T00:00:00.000Z",
+        deletedAt: null,
+        secretToken: "must-not-leak",
+      };
+      const beta = {
+        id: ProjectId.make("project-beta"),
+        title: "Beta",
+        workspaceRoot: "/workspaces/beta",
+        repositoryIdentity: null,
+        defaultModelSelection: null,
+        scripts: [],
+        trackedFolders: [],
+        archivedAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        deletedAt: null,
+      };
+      const legacy = {
+        id: ProjectId.make("project-legacy"),
+        title: "Legacy",
+        workspaceRoot: "/workspaces/legacy",
+        defaultModelSelection: null,
+        scripts: [],
+        archivedAt: "2026-01-04T00:00:00.000Z",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-04T00:00:00.000Z",
+        deletedAt: null,
+      };
+
+      const cursors: Array<unknown> = [];
+      const withSession = provideProjectListSession((tool, args) => {
+        if (tool !== "t3_project_list") return Effect.die(`unexpected ${tool} call`);
+        cursors.push(args);
+        if (args.cursor === 0) {
+          return Effect.succeed({
+            structuredContent: { projects: [alpha, beta], nextCursor: 2 },
+          });
+        }
+        if (args.cursor === 2) {
+          // Simulate a shifted page repeating `beta` alongside the remaining project.
+          return Effect.succeed({
+            structuredContent: { projects: [beta, legacy], nextCursor: 3 },
+          });
+        }
+        if (args.cursor === 3) {
+          return Effect.succeed({ structuredContent: { projects: [], nextCursor: null } });
+        }
+        return Effect.die(`unexpected cursor ${String(args.cursor)}`);
+      });
+
+      yield* runCli(["project", "list", "--json", "--base-dir", baseDir]).pipe(withSession);
+      assert.deepStrictEqual(cursors, [
+        { cursor: 0, limit: 100 },
+        { cursor: 2, limit: 100 },
+        { cursor: 3, limit: 100 },
+      ]);
+
+      const jsonLine = String((yield* TestConsole.logLines).at(-1));
+      assert.notInclude(jsonLine, "ghp_secret");
+      assert.notInclude(jsonLine, "forksecret");
+      assert.notInclude(jsonLine, "supersecret");
+      assert.notInclude(jsonLine, "must-not-leak");
+      assert.deepStrictEqual(JSON.parse(jsonLine), [
+        {
+          id: "project-alpha",
+          title: "Alpha",
+          workspaceRoot: "/workspaces/alpha",
+          repositoryIdentity: {
+            canonicalKey: "github.com/org/alpha",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "https://github.com/org/alpha.git",
+            },
+            webUrl: "https://github.com/org/alpha",
+            rootPath: "/workspaces/alpha",
+            displayName: "org/alpha",
+            provider: "github",
+            owner: "org",
+            name: "alpha",
+            origin: {
+              canonicalKey: "github.com/fork/alpha",
+              remoteUrl: "https://github.com/fork/alpha.git",
+              displayName: "fork/alpha",
+            },
+          },
+          trackedFolders: [
+            { path: "/workspaces/alpha/api", name: "api", discovered: true },
+            { path: "/workspaces/shared", name: "shared" },
+          ],
+          archivedAt: null,
+        },
+        {
+          id: "project-beta",
+          title: "Beta",
+          workspaceRoot: "/workspaces/beta",
+          repositoryIdentity: null,
+          trackedFolders: [],
+          archivedAt: null,
+        },
+        {
+          id: "project-legacy",
+          title: "Legacy",
+          workspaceRoot: "/workspaces/legacy",
+          repositoryIdentity: null,
+          trackedFolders: [],
+          archivedAt: "2026-01-04T00:00:00.000Z",
+        },
+      ]);
+
+      const linesBefore = (yield* TestConsole.logLines).length;
+      yield* runCli(["project", "list", "--base-dir", baseDir]).pipe(withSession);
+      const textLines = (yield* TestConsole.logLines).slice(linesBefore).map(String);
+      assert.deepStrictEqual(textLines, [
+        "project-alpha  Alpha  /workspaces/alpha  github.com/org/alpha",
+        "  api  /workspaces/alpha/api",
+        "  shared  /workspaces/shared",
+        "project-beta  Beta  /workspaces/beta",
+        "project-legacy  Legacy  /workspaces/legacy  (archived)",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(projectListTestLayer)),
+);
+
+const errorTag = (error: unknown) =>
+  typeof error === "object" && error !== null && "_tag" in error ? error._tag : undefined;
+
+it.effect(
+  "project list reports server-not-running, tool errors, and stuck cursors without partial stdout",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stoppedBaseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-project-stopped-" });
+      const stoppedError = yield* Effect.flip(
+        runCli(["project", "list", "--json", "--base-dir", stoppedBaseDir]),
+      );
+      assert.strictEqual(errorTag(stoppedError), "ThreadServerNotRunningError");
+      assert.deepStrictEqual(yield* TestConsole.logLines, []);
+      assert.include(String((yield* TestConsole.errorLines).at(-1)), stoppedBaseDir);
+
+      const liveBaseDir = yield* persistLiveProjectServer();
+
+      // Failing on page 2 must not emit page 1 to stdout.
+      const page2Error = yield* Effect.flip(
+        runCli(["project", "list", "--json", "--base-dir", liveBaseDir]).pipe(
+          provideProjectListSession((_tool, args) =>
+            args.cursor === 0
+              ? Effect.succeed({
+                  structuredContent: {
+                    projects: [{ id: "project-1", title: "One", workspaceRoot: "/one" }],
+                    nextCursor: 1,
+                  },
+                })
+              : Effect.succeed({
+                  isError: true,
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        _tag: "OrchestratorMcpFailure",
+                        code: "orchestration_error",
+                        message: "Database locked",
+                      }),
+                    },
+                  ],
+                }),
+          ),
+        ),
+      );
+      assert.strictEqual(errorTag(page2Error), "ThreadToolFailedError");
+      assert.strictEqual(page2Error.message, "Database locked");
+      assert.deepStrictEqual(yield* TestConsole.logLines, []);
+      assert.strictEqual(String((yield* TestConsole.errorLines).at(-1)), "Database locked");
+
+      // A non-advancing cursor fails cleanly instead of looping forever.
+      const stuckError = yield* Effect.flip(
+        runCli(["project", "list", "--json", "--base-dir", liveBaseDir]).pipe(
+          provideProjectListSession(() =>
+            Effect.succeed({
+              structuredContent: {
+                projects: [{ id: "project-1", title: "One", workspaceRoot: "/one" }],
+                nextCursor: 0,
+              },
+            }),
+          ),
+        ),
+      );
+      assert.strictEqual(errorTag(stuckError), "ThreadToolFailedError");
+      assert.include(stuckError.message, "unexpected t3_project_list result");
+      assert.deepStrictEqual(yield* TestConsole.logLines, []);
+
+      // A server without t3_project_list reports the missing tool clearly.
+      const missingToolError = yield* Effect.flip(
+        runCli(["project", "list", "--json", "--base-dir", liveBaseDir]).pipe(
+          provideProjectListSession(() =>
+            Effect.fail(
+              new AcpMcpBridgeError({
+                message: "rpc failed",
+                rpcError: { code: -32602, message: "Tool 't3_project_list' not found" },
+              }),
+            ),
+          ),
+        ),
+      );
+      assert.strictEqual(errorTag(missingToolError), "ThreadToolMissingError");
+      assert.include(missingToolError.message, "no t3_project_list tool");
+      assert.deepStrictEqual(yield* TestConsole.logLines, []);
+
+      // Connection failures report an unreachable server without stdout output.
+      const unreachableError = yield* Effect.flip(
+        runCli(["project", "list", "--json", "--base-dir", liveBaseDir]).pipe(
+          Effect.provideService(ThreadToolSessionConnector, () =>
+            Effect.fail(new AcpMcpBridgeError({ message: "connect ECONNREFUSED" })),
+          ),
+        ),
+      );
+      assert.strictEqual(errorTag(unreachableError), "ThreadServerUnreachableError");
+      assert.include(unreachableError.message, "Could not reach the T3 Code server");
+      assert.deepStrictEqual(yield* TestConsole.logLines, []);
+    }).pipe(Effect.scoped, Effect.provide(projectListTestLayer)),
 );
