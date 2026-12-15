@@ -677,6 +677,7 @@ describe("GitCafePullRequestProvider", () => {
         page.items[0]?.reviewRequestLogins.includes("alice"),
         involvement === "reviewing",
       );
+      assert.strictEqual(page.items[0]?.labelsUnavailable, true);
     }).pipe(Effect.provide(server.layer));
   });
 
@@ -820,6 +821,7 @@ describe("GitCafePullRequestProvider", () => {
       );
       assert.deepStrictEqual(detail.reviewRequestLogins, ["alice"]);
       assert.deepStrictEqual(detail.labels, [{ name: "bug", color: "#d73a4a" }]);
+      assert.strictEqual(detail.labelsUnavailable, undefined);
     }).pipe(Effect.provide(server.layer));
   });
 
@@ -864,6 +866,8 @@ describe("GitCafePullRequestProvider", () => {
         [["Check", "success"]],
       );
       assert.strictEqual(detail.checksState, "passing");
+      assert.deepStrictEqual(detail.labels, []);
+      assert.strictEqual(detail.labelsUnavailable, undefined);
 
       // A listing cut off at the page limit may hide a failure, so GitCafe's counts decide.
       const truncated = yield* detailWith((request) => ({
@@ -892,6 +896,7 @@ describe("GitCafePullRequestProvider", () => {
       const detail = yield* provider.getChangeRequest(target);
       assert.deepStrictEqual(detail.reviewers, []);
       assert.deepStrictEqual(detail.labels, [{ name: "bug", color: "#d73a4a" }]);
+      assert.strictEqual(detail.labelsUnavailable, undefined);
     }).pipe(Effect.provide(server.layer));
   });
 

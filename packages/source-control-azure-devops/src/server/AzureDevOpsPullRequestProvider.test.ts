@@ -189,6 +189,8 @@ describe("policy checks", () => {
   const provide = (
     listPolicyChecks: AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli["Service"]["listPolicyChecks"],
     pullRequest = PULL_REQUEST,
+    listLabels: AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli["Service"]["listLabels"] = () =>
+      Effect.succeed([]),
   ) =>
     make.pipe(
       Effect.provide(
@@ -197,16 +199,27 @@ describe("policy checks", () => {
           listIterations: () => Effect.succeed([ITERATION]),
           listIterationChanges: () => Effect.succeed({ changes: [], truncated: false }),
           listPolicyChecks,
-          listLabels: () => Effect.succeed([]),
+          listLabels,
         }),
       ),
     );
 
-  it.effect("keeps the detail readable when the policies are not", () =>
+  it.effect("keeps the detail readable when policies or labels cannot be read", () =>
     Effect.gen(function* () {
       const provider = yield* provide(() => Effect.fail(readFailure));
       const detail = yield* provider.getChangeRequest(REPOSITORY);
       expect(detail.checks).toEqual([]);
+      expect(detail.labels).toEqual([]);
+      expect(detail.labelsUnavailable).toBeUndefined();
+
+      const withoutLabels = yield* provide(
+        () => Effect.succeed([]),
+        PULL_REQUEST,
+        () => Effect.fail(readFailure),
+      );
+      const unavailable = yield* withoutLabels.getChangeRequest(REPOSITORY);
+      expect(unavailable.labels).toEqual([]);
+      expect(unavailable.labelsUnavailable).toBe(true);
     }),
   );
 

@@ -113,6 +113,7 @@ function toChangeRequest(pullRequest: BitbucketPullRequest): ProviderChangeReque
     updatedAt: pullRequest.updatedAt,
     reviewRequestLogins: pullRequest.reviewRequestLogins,
     labels: [],
+    labelsUnavailable: true,
   };
 }
 

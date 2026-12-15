@@ -1671,6 +1671,7 @@ const make = Effect.gen(function* () {
         input.item.author?.login.toLowerCase() !== viewer &&
         input.item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer),
       labels: input.item.labels,
+      ...(input.item.labelsUnavailable === true ? { labelsUnavailable: true } : {}),
       ...(input.item.reviewDecision === undefined || input.item.reviewDecision === null
         ? {}
         : { reviewDecision: input.item.reviewDecision }),
@@ -2283,6 +2284,7 @@ const make = Effect.gen(function* () {
             closedAt: changeRequest.closedAt,
             reviewers: changeRequest.reviewers,
             labels: changeRequest.labels,
+            ...(changeRequest.labelsUnavailable === true ? { labelsUnavailable: true } : {}),
             checks: changeRequest.checks.map(({ nativeId: _, ...check }) => check),
             mergeCapabilities: changeRequest.mergeCapabilities,
             viewerPermissions: changeRequest.viewerPermissions,

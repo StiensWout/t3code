@@ -48,9 +48,16 @@ it.effect.each([
       number: 52,
     });
 
-    expect({ mergedAt: detail.mergedAt, closedAt: detail.closedAt }).toEqual({
+    expect({
+      mergedAt: detail.mergedAt,
+      closedAt: detail.closedAt,
+      labels: detail.labels,
+      labelsUnavailable: detail.labelsUnavailable,
+    }).toEqual({
       mergedAt,
       closedAt,
+      labels: [],
+      labelsUnavailable: true,
     });
   }),
 );

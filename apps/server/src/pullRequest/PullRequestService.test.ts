@@ -135,6 +135,58 @@ it.effect("reads maintainer edits and changes them through the update command", 
   }),
 );
 
+it.effect(
+  "preserves labelsUnavailable on list entries and details without marking empty labels unavailable",
+  () =>
+    Effect.gen(function* () {
+      const provider = fakePullRequestProvider(SourceControlProviderKind.make("bitbucket"), {
+        listChangeRequests: () =>
+          Effect.succeed({
+            items: [
+              { ...changeRequest(1, "2026-07-02T00:00:00Z"), labels: [] },
+              { ...changeRequest(2, "2026-07-01T00:00:00Z"), labels: [], labelsUnavailable: true },
+            ],
+            truncated: false,
+            continues: false,
+          }),
+        getChangeRequest: (input) =>
+          Effect.succeed({
+            ...hostedChangeRequest("Body"),
+            number: input.number,
+            labels: [],
+            ...(input.number === 2 ? { labelsUnavailable: true } : {}),
+          }),
+      });
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/w",
+            repository: "acme/web",
+            provider: SourceControlProviderKind.make("bitbucket"),
+          }),
+        ],
+        providers: [provider],
+      });
+      const listed = yield* service.list({ state: "open" });
+      assert.strictEqual(listed.entries[0]?.labelsUnavailable, undefined);
+      assert.strictEqual(listed.entries[1]?.labelsUnavailable, true);
+      const available = yield* service.detail({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+      });
+      const unavailable = yield* service.detail({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 2,
+      });
+      assert.strictEqual(available.labelsUnavailable, undefined);
+      assert.strictEqual(unavailable.labelsUnavailable, true);
+    }),
+);
+
 it.effect.each(["notes", "web"] as const)(
   "shows a description an agent of a project without a remote edited during its turn (%s ref)",
   (refProject) =>

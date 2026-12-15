@@ -2,6 +2,7 @@ import { resolvePullRequestAuthorFilter, SourceControlProviderKind } from "@t3to
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import { rollupCheckStatuses } from "@t3tools/source-control-core/server/pullRequestChecks";
 import type { PullRequestCapabilities, PullRequestViewerPermissions } from "@t3tools/contracts";
@@ -464,15 +465,19 @@ export const make = Effect.gen(function* () {
                 Effect.orElseSucceed(() => 0),
               );
         const checks = yield* readChecks(input, pullRequest).pipe(Effect.orElseSucceed(() => []));
-        const labels =
+        const fetchedLabels =
           location === null
-            ? pullRequest.labels
+            ? Option.none()
             : yield* cli
                 .listLabels({ cwd: input.cwd, location, number: input.number })
-                .pipe(Effect.orElseSucceed(() => pullRequest.labels));
+                .pipe(Effect.option);
+        const labels = Option.getOrElse(fetchedLabels, () => pullRequest.labels);
         const detail: ProviderChangeRequestDetail = {
           ...toChangeRequest(pullRequest),
           labels,
+          ...(Option.isNone(fetchedLabels) && labels.length === 0
+            ? { labelsUnavailable: true }
+            : {}),
           body: pullRequest.body,
           ...(headSha === undefined ? {} : { headSha }),
           changedFiles,

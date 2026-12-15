@@ -82,6 +82,14 @@ describe("PullRequestListResult", () => {
     const decoded = Schema.decodeSync(codec)(Schema.encodeUnknownSync(codec)(LIST_RESULT));
 
     expect(decoded).toStrictEqual(LIST_RESULT);
+
+    const withUnavailableLabels: PullRequestListResult = {
+      ...LIST_RESULT,
+      entries: [{ ...LIST_RESULT.entries[0]!, labels: [], labelsUnavailable: true }],
+    };
+    expect(
+      Schema.decodeSync(codec)(Schema.encodeUnknownSync(codec)(withUnavailableLabels)),
+    ).toStrictEqual(withUnavailableLabels);
   });
 });
 

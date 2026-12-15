@@ -107,6 +107,8 @@ export interface ProviderChangeRequest {
   readonly updatedAt: string;
   readonly reviewRequestLogins: ReadonlyArray<string>;
   readonly labels: ReadonlyArray<PullRequestLabel>;
+  /** True when the host does not report PR labels or this read omitted them. */
+  readonly labelsUnavailable?: boolean | undefined;
   readonly reviewDecision?: PullRequestReviewDecision | null | undefined;
   readonly checksState?: PullRequestChecksState | null | undefined;
   /** Absent where the host has no private change requests or names no visibility. */

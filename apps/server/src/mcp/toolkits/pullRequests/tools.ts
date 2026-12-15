@@ -612,6 +612,9 @@ export const ReadPullRequestResult = Schema.Struct({
   visibility: Schema.optional(PullRequestVisibility).annotate({
     description: "Only on a host with private PRs.",
   }),
+  labels: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: "Absent when the host did not report labels.",
+  }),
   author: Schema.NullOr(Schema.String),
   headBranch: Schema.String,
   baseBranch: Schema.String,
@@ -684,6 +687,9 @@ export const ListPullRequestsResult = Schema.Struct({
       baseBranch: Schema.String,
       state: PullRequestState,
       isDraft: Schema.Boolean,
+      labels: Schema.optional(Schema.Array(Schema.String)).annotate({
+        description: "Absent when the host did not report labels.",
+      }),
       reviewDecision: Schema.NullOr(PullRequestReviewDecision),
       checksState: Schema.NullOr(PullRequestChecksState),
       updatedAt: Schema.String,

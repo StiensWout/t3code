@@ -391,6 +391,8 @@ export const PullRequestListEntry = Schema.Struct({
   observedAt: Schema.optional(Schema.Finite),
   viewerReviewRequested: Schema.Boolean,
   labels: Schema.Array(PullRequestLabel),
+  /** The host did not report labels for this pull request, so `labels` is not its label set. */
+  labelsUnavailable: Schema.optional(Schema.Boolean),
   reviewDecision: Schema.optional(PullRequestReviewDecision),
   checksState: Schema.optional(PullRequestChecksState),
   /** Absent where the host has no private pull requests or names no visibility. */
@@ -694,6 +696,8 @@ export const PullRequestDetail = Schema.Struct({
   closedAt: Schema.NullOr(IsoDateTime),
   reviewers: Schema.Array(PullRequestActor),
   labels: Schema.Array(PullRequestLabel),
+  /** The host did not report labels for this pull request, so `labels` is not its label set. */
+  labelsUnavailable: Schema.optional(Schema.Boolean),
   checks: Schema.Array(PullRequestCheck),
   mergeCapabilities: PullRequestMergeCapabilities,
   viewer: Schema.optional(TrimmedNonEmptyString),

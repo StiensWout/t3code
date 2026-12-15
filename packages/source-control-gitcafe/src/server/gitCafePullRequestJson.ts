@@ -379,6 +379,7 @@ export function toChangeRequest(
       reviewerLogins(actor, target.host),
     ),
     labels: (pull.labels ?? []).map(({ name, color }) => ({ name, color })),
+    ...(pull.labels === undefined ? { labelsUnavailable: true } : {}),
   };
 }
 

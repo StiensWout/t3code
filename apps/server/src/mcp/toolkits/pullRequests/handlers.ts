@@ -5,6 +5,7 @@ import {
   NonNegativeInt,
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
+  type PullRequestLabel,
   PullRequestListCursors,
   type PullRequestRef,
   type PullRequestReviewCommentDraft,
@@ -189,6 +190,15 @@ function checksSummary(checks: ReadonlyArray<PullRequestCheck>) {
     else passed += 1;
   }
   return { passed, pending, failed, ...(incomplete ? { incomplete: true as const } : {}) };
+}
+
+function labelsOf(source: {
+  readonly labels: ReadonlyArray<PullRequestLabel>;
+  readonly labelsUnavailable?: boolean | undefined;
+}): { readonly labels?: ReadonlyArray<string> } {
+  return source.labelsUnavailable === true && source.labels.length === 0
+    ? {}
+    : { labels: source.labels.map((label) => label.name) };
 }
 
 function entryOf(
@@ -867,6 +877,7 @@ const make = Effect.gen(function* () {
       state: detail.state,
       isDraft: detail.isDraft,
       ...(detail.visibility === undefined ? {} : { visibility: detail.visibility }),
+      ...labelsOf(detail),
       author: detail.author?.login ?? null,
       headBranch: detail.headBranch,
       baseBranch: detail.baseBranch,
@@ -1286,6 +1297,7 @@ const make = Effect.gen(function* () {
             baseBranch: entry.baseBranch,
             state: entry.state,
             isDraft: entry.isDraft,
+            ...labelsOf(entry),
             reviewDecision: entry.reviewDecision ?? null,
             checksState: entry.checksState ?? null,
             updatedAt: entry.updatedAt,

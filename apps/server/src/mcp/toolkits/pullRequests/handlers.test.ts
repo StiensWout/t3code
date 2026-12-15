@@ -14,6 +14,7 @@ import {
   type PullRequestActivity,
   type PullRequestDetail,
   type PullRequestDiffResult,
+  type PullRequestListEntry,
   type PullRequestListInput,
   type PullRequestRef,
   type PullRequestReviewGuideResult,
@@ -31,6 +32,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, type Tool } from "effect/ai";
 
@@ -55,7 +57,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
-import { PullRequestsToolkit } from "./tools.ts";
+import { ListPullRequestsResult, PullRequestsToolkit, ReadPullRequestResult } from "./tools.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
@@ -889,6 +891,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         const compact = yield* harness.call("pull_request_read", {});
         expect(compact).toMatchObject({
           visibility: "private",
+          labels: [],
           headSha: "abc123",
           checks: { passed: 2, pending: 1, failed: ["Lint", "E2E"], incomplete: true },
           unresolvedThreads: 1,
@@ -925,6 +928,104 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         const threadsOnly = yield* harness.call("pull_request_read", { include: ["threads"] });
         expect(threadsOnly.conversation?.truncated).toBe(true);
       }),
+    );
+
+    it.effect(
+      "reads and lists PR label names while keeping empty and absent metadata distinct",
+      () =>
+        Effect.gen(function* () {
+          const listEntry = (
+            overrides: Partial<PullRequestListEntry> = {},
+          ): PullRequestListEntry => ({
+            provider: SourceControlProviderKind.make("github"),
+            host: "github.com",
+            projectId: PROJECT_ID,
+            projectTitle: "Project",
+            repository: "t3tools/t3code",
+            number: 42,
+            title: "Add tools",
+            url: "https://github.com/t3tools/t3code/pull/42",
+            author: null,
+            headBranch: GitRefName.make("tools"),
+            baseBranch: GitRefName.make("main"),
+            state: "open",
+            isDraft: false,
+            mergeability: "mergeable",
+            additions: 1,
+            deletions: 0,
+            createdAt: "2026-08-01T00:00:00.000Z",
+            updatedAt: "2026-08-02T00:00:00.000Z",
+            viewerReviewRequested: false,
+            labels: [],
+            ...overrides,
+          });
+          let currentDetail: PullRequestDetail = {
+            ...detail,
+            labels: [
+              { name: "vouch:trusted", color: "1f883d", description: "Trusted contributor" },
+              { name: "takeover:in-progress", color: null },
+            ],
+          };
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              detail: () => Effect.sync(() => currentDetail),
+              activity: () => Effect.succeed(activity),
+              list: () =>
+                Effect.succeed({
+                  viewers: {},
+                  providers: [],
+                  entries: [
+                    listEntry({
+                      number: 42,
+                      labels: [
+                        { name: "vouch:trusted", color: "1f883d", description: "Trusted" },
+                        { name: "takeover:ready", color: "5319e7" },
+                      ],
+                    }),
+                    listEntry({ number: 43, labels: [] }),
+                    listEntry({ number: 44, labels: [], labelsUnavailable: true }),
+                  ],
+                  errors: [],
+                  truncated: false,
+                  nextCursors: {},
+                }),
+            },
+          });
+
+          const decodeRead = Schema.decodeUnknownEffect(Schema.toCodecJson(ReadPullRequestResult));
+          const decodeList = Schema.decodeUnknownEffect(Schema.toCodecJson(ListPullRequestsResult));
+
+          const labeled = yield* decodeRead(yield* harness.call("pull_request_read", {}));
+          expect(labeled.labels).toEqual(["vouch:trusted", "takeover:in-progress"]);
+
+          currentDetail = { ...detail, labels: [] };
+          const empty = yield* decodeRead(yield* harness.call("pull_request_read", {}));
+          expect(empty.labels).toEqual([]);
+          expect("labels" in empty).toBe(true);
+
+          currentDetail = { ...detail, labels: [], labelsUnavailable: true };
+          const absent = yield* decodeRead(yield* harness.call("pull_request_read", {}));
+          expect(absent.labels).toBeUndefined();
+          expect("labels" in absent).toBe(false);
+
+          const listed = yield* decodeList(yield* harness.call("pull_request_list", {}));
+          expect(listed.pullRequests[0]?.labels).toEqual(["vouch:trusted", "takeover:ready"]);
+          expect(listed.pullRequests[1]?.labels).toEqual([]);
+          expect("labels" in listed.pullRequests[1]!).toBe(true);
+          expect(listed.pullRequests[2]?.labels).toBeUndefined();
+          expect("labels" in listed.pullRequests[2]!).toBe(false);
+
+          const invalidRead = yield* decodeRead({ ...labeled, labels: [{ name: "bug" }] }).pipe(
+            Effect.flip,
+          );
+          expect(invalidRead._tag).toBe("SchemaError");
+          const invalidList = yield* decodeList({
+            ...listed,
+            pullRequests: [{ ...listed.pullRequests[0]!, labels: [{ name: "bug" }] }],
+          }).pipe(Effect.flip);
+          expect(invalidList._tag).toBe("SchemaError");
+        }),
     );
 
     it.effect("reads an Azure DevOps PR by number at its organization and project", () =>
