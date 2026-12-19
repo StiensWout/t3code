@@ -7940,9 +7940,13 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each([{ exitsDuringTurn: false }, { exitsDuringTurn: true }] as const)(
-    "a pending session cron keeps the idle Claude session alive and is listed until its process ends (exitsDuringTurn=$exitsDuringTurn)",
-    ({ exitsDuringTurn }) =>
+  it.effect.each([
+    { exitsDuringTurn: false, addFolder: false },
+    { exitsDuringTurn: true, addFolder: false },
+    { exitsDuringTurn: true, addFolder: true },
+  ] as const)(
+    "a pending session cron keeps the idle Claude session alive and is listed until its process ends (exitsDuringTurn=$exitsDuringTurn, addFolder=$addFolder)",
+    ({ exitsDuringTurn, addFolder }) =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
         yield* h.startTurn("Run this at 00:13.");
@@ -7977,7 +7981,20 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         assert.isFalse(backgroundWorkHoldsCompletion(h.publishedRoster()));
 
         if (exitsDuringTurn) {
-          yield* h.startTurn("Anything else?", { providerTurnOrdinal: 2 });
+          const pending = h.publishedRoster();
+          yield* h.startTurn("Anything else?", {
+            providerTurnOrdinal: 2,
+            runtimePolicy: {
+              workspace: addFolder
+                ? {
+                    folders: [{ name: "api", path: "/workspace/api", isGitRepository: true }],
+                    extraRoots: [],
+                  }
+                : undefined,
+            },
+          });
+          assert.isTrue(yield* h.hasPendingBackgroundWork);
+          assert.deepEqual(h.publishedRoster(), pending);
           yield* h.claude.endStream;
           yield* h.awaitTerminal(2);
         } else {
