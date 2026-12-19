@@ -5,6 +5,7 @@ import {
   createOverrideRateTable,
   lookupRate,
   parseRateTable,
+  priceUsageWithCacheSavings,
   priceUsage,
   sameRateTable,
 } from "./usagePricing.ts";
@@ -32,6 +33,16 @@ describe("usage pricing", () => {
     totals,
     reportedCostUsd,
     speed,
+  });
+
+  it.each([
+    ["explicit full price", rate(1e-6, 1e-6), 0],
+    ["unpublished price", rate(1e-6), null],
+  ] as const)("reports cache savings for cached input with an %s", (_, prices, expected) => {
+    const table = parseRateTable({ "example-model": prices });
+    const usage = priceUsageWithCacheSavings(table, record("example-model", 2));
+    expect(usage.costUsd).toBe(2);
+    expect(usage.cacheSavingsUsd).toBe(expected);
   });
 
   it("uses custom token rates ahead of public and provider-reported costs", () => {
