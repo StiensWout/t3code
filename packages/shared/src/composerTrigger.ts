@@ -108,15 +108,29 @@ function isLineReferenceQuery(query: string): boolean {
 
 // Pull request chips also start right after full-width punctuation, as in `请看，#123`.
 const PULL_REQUEST_TRIGGER_PATTERN = new RegExp(
-  String.raw`(?:^|\p{Ps}|${SCRIPT_PUNCTUATION.source})#([\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*)?$`,
+  String.raw`(?:^|\p{Ps}|(?!\p{Sc})${SCRIPT_PUNCTUATION.source})#([\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*)?$`,
   "u",
 );
 
+function segmentStartAfterScriptPunctuation(token: string, beforeIndex: number): number {
+  for (let index = beforeIndex - 1; index >= 0; index -= 1) {
+    if (SCRIPT_PUNCTUATION.test(token[index] ?? "")) return index + 1;
+  }
+  return 0;
+}
+
 function detectComposerPullRequestTrigger(token: string, cursor: number) {
-  if (/^[@\p{Sc}]/u.test(token)) return null;
   const match = PULL_REQUEST_TRIGGER_PATTERN.exec(token);
   if (!match) return null;
   const query = match[1] ?? "";
+  const hashIndex = token.length - query.length - 1;
+  if (hashIndex > 0) {
+    const before = token[hashIndex - 1] ?? "";
+    if (!SCRIPT_PUNCTUATION.test(before)) {
+      const segmentStart = segmentStartAfterScriptPunctuation(token, hashIndex - 1);
+      if (token[segmentStart] === "@") return null;
+    }
+  }
   return {
     kind: "pull-request" as const,
     query,
@@ -206,10 +220,10 @@ export function detectComposerTrigger(
       rangeEnd: cursor,
     };
   }
-  const pullRequestTrigger = detectComposerPullRequestTrigger(token, cursor);
-  if (pullRequestTrigger) return pullRequestTrigger;
   const skillTrigger = detectComposerSkillTrigger(token, tokenStart, cursor);
   if (skillTrigger !== undefined) return skillTrigger;
+  const pullRequestTrigger = detectComposerPullRequestTrigger(token, cursor);
+  if (pullRequestTrigger) return pullRequestTrigger;
   return detectComposerPathTrigger(token, tokenStart, cursor);
 }
 
