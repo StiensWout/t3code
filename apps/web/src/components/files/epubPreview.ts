@@ -520,31 +520,40 @@ export async function openEpub(archive: JSZip) {
   const refs = spine ? find(spine, "itemref") : [];
   if (!refs.length || refs.length > 4096) throw new PreviewError({ code: "epub-chapter-count" });
 
-  const manifest = new Map(find(packageRoot, "item").map((item) => [item.attrs.id, item.attrs]));
+  const manifestItems = find(packageRoot, "item").map((item) => item.attrs);
+  const manifest = new Map<string, Record<string, string>>();
+  for (const item of manifestItems) {
+    const id = item.id?.trim();
+    if (id) manifest.set(id, item);
+  }
   const media = new Map<string, string>();
   const spineSources = new Map<
     string,
     { path: string; mime: string; narrationPath: string | null } | null
   >();
-  for (const [id, item] of manifest) {
+  for (const item of manifestItems) {
     const path = localPath(archive, rootfile, item.href ?? "");
     const mime = normalizeImageMime(item["media-type"]);
     if (path && mime) {
       media.set(path, mime);
+      const id = item.id?.trim();
       if (
         id &&
+        manifest.get(id) === item &&
         (xhtmlTypes.has(mime) || mime === "image/svg+xml" || Object.values(images).includes(mime))
       ) {
-        const overlay = item["media-overlay"] ? manifest.get(item["media-overlay"]) : undefined;
+        const overlayId = item["media-overlay"]?.trim();
+        const overlay = overlayId ? manifest.get(overlayId) : undefined;
         const narrationPath =
-          overlay?.["media-type"] === "application/smil+xml"
+          overlay?.["media-type"]?.trim().toLowerCase() === "application/smil+xml"
             ? localPath(archive, rootfile, overlay.href ?? "")
             : null;
         spineSources.set(id, { path, mime, narrationPath });
       }
     }
   }
-  function resolveSpineSource(id: string | undefined) {
+  function resolveSpineSource(rawId: string | undefined) {
+    let id = rawId?.trim();
     const visited = new Set<string>();
     let source = null;
     while (id && !visited.has(id)) {
@@ -554,7 +563,7 @@ export async function openEpub(archive: JSZip) {
         break;
       }
       visited.add(id);
-      id = manifest.get(id)?.fallback;
+      id = manifest.get(id)?.fallback?.trim();
     }
     for (const id of visited) spineSources.set(id, source);
     return source;
@@ -564,10 +573,11 @@ export async function openEpub(archive: JSZip) {
   );
   const fixed = layout ? text(layout).trim() === "pre-paginated" : false;
   const chapters = refs.flatMap(({ attrs }) => {
-    const source = resolveSpineSource(attrs.idref);
+    const idref = attrs.idref?.trim();
+    const source = resolveSpineSource(idref);
     if (!source) return [];
     const properties = attrs.properties?.split(/\s+/) ?? [];
-    const href = manifest.get(attrs.idref ?? "")?.href;
+    const href = idref ? manifest.get(idref)?.href : undefined;
     return [
       {
         ...source,
@@ -632,8 +642,9 @@ export async function openEpub(archive: JSZip) {
     if (contents.size < 4096 && !contents.has(key)) contents.set(key, { ...location, title });
     chapterTitles[location.index] ??= title;
   }
-  const nav = [...manifest.values()].find((item) => item.properties?.split(/\s+/).includes("nav"));
-  const ncx = spine?.attrs.toc ? manifest.get(spine.attrs.toc) : undefined;
+  const nav = manifestItems.find((item) => item.properties?.split(/\s+/).includes("nav"));
+  const ncxId = spine?.attrs.toc?.trim();
+  const ncx = ncxId ? manifest.get(ncxId) : undefined;
   for (const item of [nav, ncx]) {
     const path = item && localPath(archive, rootfile, item.href ?? "");
     if (!path) continue;
@@ -673,8 +684,9 @@ export async function openEpub(archive: JSZip) {
       if (!isPreviewError(cause)) throw cause;
     }
   }
+  const uniqueId = pkg?.attrs["unique-identifier"]?.trim();
   const identifier = find(packageRoot, "identifier").find(
-    (node) => node.attrs.id === pkg?.attrs["unique-identifier"],
+    (node) => node.attrs.id?.trim() === uniqueId,
   );
   // DC elements use an expanded namespace in the shared XML parser.
   const dcIdentifier =
@@ -682,7 +694,7 @@ export async function openEpub(archive: JSZip) {
     find(pkg, "metadata")[0]?.children.find(
       (node) =>
         node.name === "{http://purl.org/dc/elements/1.1/}identifier" &&
-        node.attrs.id === pkg.attrs["unique-identifier"],
+        node.attrs.id?.trim() === uniqueId,
     );
   const id = identifier ?? dcIdentifier;
   const bookId = id ? text(id).replace(/[\t\n\r ]/g, "") : "";
