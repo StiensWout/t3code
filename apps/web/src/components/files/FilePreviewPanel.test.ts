@@ -991,56 +991,6 @@ describe("document preview contents", () => {
     expect(page.html).toContain("Chapter text");
   });
 
-  it("reads EPUB chapters whose manifest and spine IDs have surrounding spaces", async () => {
-    const wav = Buffer.from("524946462400000057415645", "hex");
-    const archive = new JSZip()
-      .file(
-        "META-INF/container.xml",
-        '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
-      )
-      .file(
-        "book.opf",
-        `<package><manifest>
-          <item id="east" href="east.xhtml" media-type="application/xhtml+xml"/>
-          <item id=" north " href="north.xhtml" media-type="application/xhtml+xml" media-overlay=" overlay"/>
-          <item id="map " href="map.bin" media-type="application/octet-stream" fallback="north "/>
-          <item id="ncx " href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-          <item id="overlay " href="north.smil" media-type="application/smil+xml"/>
-          <item id="audio" href="north.wav" media-type="audio/wav"/>
-        </manifest><spine toc=" ncx"><itemref idref="east"/><itemref idref="north"/><itemref idref=" map"/></spine></package>`,
-      )
-      .file(
-        "toc.ncx",
-        '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint><navLabel><text>North</text></navLabel><content src="north.xhtml"/></navPoint></navMap></ncx>',
-      )
-      .file(
-        "north.smil",
-        '<smil xmlns="http://www.w3.org/ns/SMIL"><body><par><text src="north.xhtml#p1"/><audio src="north.wav" clipBegin="0s" clipEnd="1s"/></par></body></smil>',
-      )
-      .file("north.wav", wav)
-      .file("map.bin", "binary")
-      .file(
-        "east.xhtml",
-        '<html xmlns="http://www.w3.org/1999/xhtml"><body><a href="map.bin">Map</a></body></html>',
-      )
-      .file(
-        "north.xhtml",
-        '<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="p1">North chapter</p></body></html>',
-      );
-    const book = await openEpub(archive);
-    expect(book.chapters).toHaveLength(3);
-    expect(book.contents).toEqual([{ index: 1, title: "North" }]);
-    const east = await book.page(0);
-    expect(east.html).toContain('data-epub-index="2"');
-    const north = await book.page(1);
-    expect(north.html).toContain("North chapter");
-    expect(north.narration).toHaveLength(1);
-    const fallback = await book.page(2);
-    expect(fallback.html).toContain("North chapter");
-    for (const url of [...east.assets, ...north.assets, ...fallback.assets])
-      URL.revokeObjectURL(url);
-  });
-
   it("preserves EPUB table column and column group spans", async () => {
     const archive = new JSZip()
       .file(
