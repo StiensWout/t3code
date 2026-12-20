@@ -107,6 +107,18 @@ describe("detectComposerTrigger", () => {
     },
   );
 
+  it.each([
+    ["with", "$5， #123"],
+    ["without", "$5，#123"],
+  ])("detects a PR after a price and comma %s a space", (_, text) => {
+    expect(detectComposerTrigger(text, text.length)).toEqual({
+      kind: "pull-request",
+      query: "123",
+      rangeStart: text.indexOf("#"),
+      rangeEnd: text.length,
+    });
+  });
+
   it("detects a pull request right after full-width punctuation", () => {
     for (const [text, query] of [
       ["请看，#", ""],
@@ -123,6 +135,14 @@ describe("detectComposerTrigger", () => {
     for (const text of ["请看，#123，再看", "color:#fff", "foo#123"]) {
       expect(detectComposerTrigger(text, text.length)).toBeNull();
     }
+    expect(detectComposerTrigger("Use @src/(#1", "Use @src/(#1".length)).toMatchObject({
+      kind: "path",
+      query: "src/(#1",
+    });
+    expect(detectComposerTrigger("Use $review(#1", "Use $review(#1".length)).toMatchObject({
+      kind: "skill",
+      query: "review(#1",
+    });
   });
 
   it.each(["$", ":"])("detects %s skill prefixes and their source range", (prefix) => {
