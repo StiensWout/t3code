@@ -179,10 +179,50 @@ function odfFieldHidden(field: XmlNode): boolean | undefined {
   if (/^true$/i.test(condition)) return true;
   return /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(condition) ? Number(condition) !== 0 : undefined;
 }
+const ODF_XML_TRUE = /^[\t\n\r ]*(?:true|1)[\t\n\r ]*$/;
+// Writer saves form control state in office:forms; draw:control in the body references it by id.
+function odfFormControls(page: XmlNode): Map<string, string> {
+  const controls = new Map<string, string>();
+  const visit = (node: XmlNode) => {
+    const id = node.attrs["xml:id"] || node.attrs["form:id"];
+    if (id) {
+      if (node.name === "form:checkbox") {
+        const mark =
+          (node.attrs["form:current-state"] ?? node.attrs["form:state"])?.trim() === "checked"
+            ? "☒"
+            : "☐";
+        const label = node.attrs["form:label"]?.trim();
+        controls.set(id, label ? `${mark} ${label}` : mark);
+        return;
+      }
+      if (node.name === "form:listbox") {
+        const selected = node.children
+          .filter(
+            (child) =>
+              child.name === "form:option" &&
+              ODF_XML_TRUE.test(child.attrs["form:current-selected"] ?? ""),
+          )
+          .map((child) => child.attrs["form:label"]?.trim() ?? "")
+          .filter(Boolean);
+        if (selected.length) controls.set(id, selected.join(", "));
+        return;
+      }
+      if (node.name === "form:combobox") {
+        const value = node.attrs["form:current-value"]?.trim();
+        if (value) controls.set(id, value);
+        return;
+      }
+    }
+    for (const child of node.children) visit(child);
+  };
+  for (const forms of find(page, "office:forms")) visit(forms);
+  return controls;
+}
 async function odfHtml(
   node: XmlNode,
   archive: JSZip,
   listStyles: Map<string, XmlNode>,
+  formControls: ReadonlyMap<string, string> = new Map(),
   imageAlt = "",
   inRepeatedRow = false,
   list: [string, number] = ["", 0],
@@ -194,6 +234,7 @@ async function odfHtml(
   // CSS draws underline and strikethrough through every descendant, so they wrap text, letting a span turn them off.
   decorations: readonly ("u" | "s")[] = [],
   symbol = false,
+  inParagraph = false,
 ): Promise<string> {
   const decorate = (value: string) =>
     decorations.reduceRight((inner, mark) => `<${mark}>${inner}</${mark}>`, value);
@@ -211,9 +252,15 @@ async function odfHtml(
   if (
     hidden &&
     (slideField !== undefined ||
-      ["#text", "text:s", "text:tab", "text:line-break", "text:note", "draw:image"].includes(
-        node.name,
-      ))
+      [
+        "#text",
+        "text:s",
+        "text:tab",
+        "text:line-break",
+        "text:note",
+        "draw:image",
+        "draw:control",
+      ].includes(node.name))
   )
     return "";
   if (node.name === "#text" || slideField !== undefined)
@@ -253,7 +300,7 @@ async function odfHtml(
   if (node.name === "text:note") {
     const mark = `<sup>${escape(find(node, "text:note-citation", "text:note-body").map(text).join(""))}</sup>`;
     const [body] = find(node, "text:note-body");
-    const html = body ? (await odfHtml(body, archive, listStyles)).trimStart() : "";
+    const html = body ? (await odfHtml(body, archive, listStyles, formControls)).trimStart() : "";
     const open = /^<p(?:\s[^>]*)?>/.exec(html);
     odfNotes.push(
       open
@@ -272,6 +319,7 @@ async function odfHtml(
   if (
     [
       "office:annotation",
+      "office:forms",
       "presentation:notes",
       "svg:title",
       "svg:desc",
@@ -294,6 +342,14 @@ async function odfHtml(
     odfHiddenLayers.has(node.attrs["draw:layer"] ?? "")
   )
     return "";
+  if (node.name === "draw:control") {
+    const value = formControls.get(node.attrs["draw:control"] ?? "");
+    if (!value) return "";
+    const anchor = node.attrs["text:anchor-type"];
+    const block = !inParagraph || (anchor !== undefined && anchor !== "as-char");
+    const escaped = escape(value);
+    return boundedMarkup(block ? `<p>${escaped}</p>` : escaped);
+  }
   const childImageAlt =
     node.name === "draw:frame"
       ? ["svg:title", "svg:desc"]
@@ -362,6 +418,7 @@ async function odfHtml(
   const endOdpRun = () =>
     listEnds.forEach((_, key) => key.startsWith(odpRun) && listEnds.delete(key));
   if (odfSlide && (node.name.startsWith("draw:") || node.name === "table:table-cell")) endOdpRun();
+  const childInParagraph = paragraph ? true : node.name === "draw:text-box" ? false : inParagraph;
   // Links render as their contents, so a frame inside one is still split out of these marks.
   for (const child of inline
     ? node.children.flatMap((item) => (item.name === "text:a" ? item.children : [item]))
@@ -370,6 +427,7 @@ async function odfHtml(
       child,
       archive,
       listStyles,
+      formControls,
       childImageAlt,
       repeatedRow,
       nextList,
@@ -379,6 +437,7 @@ async function odfHtml(
       childScript,
       childDecorations,
       childSymbol,
+      childInParagraph,
     );
     children += html;
     // A frame's paragraphs keep their own style, as in Writer: inside <strong> the browser would rebuild
@@ -751,7 +810,7 @@ export async function openDocument(
   for (const page of pages) {
     odfSlide = kind === "odp" ? rendered.length + 1 : 0;
     odfPageName = page.attrs["draw:name"]?.trim() ?? "";
-    const html = await odfHtml(page, archive, listStyles);
+    const html = await odfHtml(page, archive, listStyles, odfFormControls(page));
     rendered.push({
       title: page.attrs["draw:name"]?.trim() ? page.attrs["draw:name"] : undefined,
       html: odfNotes.length
