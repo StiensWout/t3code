@@ -1592,3 +1592,59 @@ it.each([
     }
   }
 });
+
+it("renders Writer form check boxes, list boxes, and combo boxes in ODT previews", async () => {
+  const bytes = await new JSZip()
+    .file("mimetype", "application/vnd.oasis.opendocument.text")
+    .file(
+      "content.xml",
+      '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:drawooo="http://openoffice.org/2010/draw" xmlns:f="urn:oasis:names:tc:opendocument:xmlns:form:1.0"><office:automatic-styles><style:style style:name="Hidden" style:family="text"><style:text-properties text:display="none"/></style:style></office:automatic-styles><office:body><office:text>' +
+        '<office:forms><f:form f:name="Standard">' +
+        '<f:checkbox xml:id="c1" f:id="c1" f:label="Paid &amp; verified" f:current-state="checked"/>' +
+        '<f:checkbox f:id="c2" f:label="Sent"/>' +
+        '<f:checkbox xml:id="c3" f:current-state="checked"/>' +
+        '<f:checkbox xml:id="c4" f:label="Late" f:state="checked"/>' +
+        '<f:checkbox xml:id="c5" f:label="Open" f:state="checked" f:current-state="unchecked"/>' +
+        '<f:form f:name="Nested"><f:listbox xml:id="l1" f:dropdown="true"><f:option f:label="Draft" f:selected="true"/><f:option f:label="Approved" f:current-selected="true"/></f:listbox></f:form>' +
+        '<f:listbox xml:id="l2" f:multiple="true"><f:option f:label="Alpha" f:current-selected="true"/><f:option f:label="" f:value="0" f:current-selected="true"/><f:option f:label="Beta" f:current-selected="true"/></f:listbox>' +
+        '<f:listbox xml:id="l3"><f:option f:label="Draft" f:selected="true"/></f:listbox>' +
+        '<f:combobox xml:id="b1" f:value="Draft" f:current-value="Published &lt;v2&gt;"/>' +
+        '<f:combobox xml:id="b2" f:value="Draft"/>' +
+        "<f:textarea><text:p>Form definition only</text:p></f:textarea>" +
+        "</f:form></office:forms>" +
+        '<draw:control text:anchor-type="page" draw:control="c1"/>' +
+        '<text:p>Payment: <draw:control text:anchor-type="as-char" draw:control="c1"/> / <draw:control text:anchor-type="as-char" draw:control="c2"/> / <draw:control text:anchor-type="as-char" draw:control="c3"/> / <draw:control text:anchor-type="as-char" draw:control="c4"/> / <draw:control text:anchor-type="as-char" draw:control="c5"/></text:p>' +
+        '<text:p>Decision: <draw:control text:anchor-type="as-char" draw:control="l1"/> (<draw:control text:anchor-type="as-char" draw:control="l2"/>) [<draw:control text:anchor-type="as-char" draw:control="l3"/>]</text:p>' +
+        '<text:p>Release: <draw:control text:anchor-type="as-char" draw:control="b1"/> [<draw:control text:anchor-type="as-char" draw:control="b2"/><draw:control text:anchor-type="as-char" draw:control="missing"/>]</text:p>' +
+        '<text:p><draw:control text:anchor-type="paragraph" draw:control="l1"/>After <text:span text:style-name="Hidden"><draw:control text:anchor-type="as-char" draw:control="c1"/></text:span><draw:control text:anchor-type="as-char" drawooo:display="none" draw:control="c1"/></text:p>' +
+        "</office:text></office:body></office:document-content>",
+    )
+    .generateAsync({ type: "arraybuffer" });
+  const worker = new Worker(new URL("./officePreview.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  try {
+    const result = await officeWorkerReply(worker, { type: "open", kind: "odt", bytes }, [bytes]);
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(
+      "<p>☒ Paid &amp; verified</p>" +
+        "<p>Payment: ☒ Paid &amp; verified / ☐ Sent / ☒ / ☒ Late / ☐ Open</p>" +
+        "<p>Decision: Approved (Alpha, Beta) []</p>" +
+        "<p>Release: Published &lt;v2&gt; []</p>" +
+        "<p><p>Approved</p>After </p>",
+    );
+    await using screen = await render(
+      <DocumentPages html={result.pages[0]!.html} name="invoice.odt" output />,
+    );
+    const frame = screen.container.querySelector("iframe")!;
+    await vi.waitFor(() =>
+      expect(frame.contentDocument?.body.textContent).toContain(
+        "Payment: ☒ Paid & verified / ☐ Sent / ☒ / ☒ Late / ☐ Open",
+      ),
+    );
+    expect(frame.contentDocument?.body.textContent).toContain("Decision: Approved (Alpha, Beta)");
+    expect(frame.contentDocument?.body.textContent).not.toContain("Form definition only");
+  } finally {
+    worker.terminate();
+  }
+});
