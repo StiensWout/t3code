@@ -1039,6 +1039,47 @@ describe("document preview contents", () => {
     expect(page.html).toContain("Chapter text");
   });
 
+  it("reads EPUB chapters, fallbacks, narration, and NCX contents whose manifest IDs have surrounding spaces", async () => {
+    const archive = new JSZip()
+      .file(
+        "META-INF/container.xml",
+        '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      )
+      .file(
+        "book.opf",
+        `<package><manifest>
+          <item id="intro" href="intro.xhtml" media-type="application/xhtml+xml"/>
+          <item id=" end " href="end.xhtml" media-type="application/xhtml+xml" media-overlay=" smil "/>
+          <item id="smil " href="end.smil" media-type="application/smil+xml"/>
+          <item id=" map " href="map.bin" media-type="application/octet-stream" fallback=" missing "/>
+          <item id="missing" href="missing.xhtml" media-type="application/xhtml+xml" fallback="end "/>
+          <item id=" ncx " href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+        </manifest><spine toc="ncx "><itemref idref="intro"/><itemref idref="end"/><itemref idref="map "/></spine></package>`,
+      )
+      .file("intro.xhtml", "<html><body><p>First chapter</p></body></html>")
+      .file("end.xhtml", '<html><body><p id="p1">Second chapter</p></body></html>')
+      .file("map.bin", "binary")
+      .file("audio.mp3", "audio")
+      .file(
+        "end.smil",
+        '<smil xmlns="http://www.w3.org/ns/SMIL"><body><par><text src="end.xhtml#p1"/><audio src="audio.mp3" clipBegin="0s" clipEnd="2s"/></par></body></smil>',
+      )
+      .file(
+        "toc.ncx",
+        '<ncx><navMap><navPoint><navLabel><text>Intro</text></navLabel><content src="intro.xhtml"/></navPoint><navPoint><navLabel><text>End</text></navLabel><content src="end.xhtml"/></navPoint><navPoint><navLabel><text>Map</text></navLabel><content src="map.bin"/></navPoint></navMap></ncx>',
+      );
+    const book = await openEpub(archive);
+    expect(book.chapters).toEqual([
+      { title: "Intro", linear: true },
+      { title: "End", linear: true },
+      { title: "Map", linear: true },
+    ]);
+    const second = await book.page(1);
+    expect(second.html).toContain("Second chapter");
+    expect(second.narration).toEqual([{ src: second.assets[0], begin: 0, end: 2, anchor: "p1" }]);
+    for (const url of second.assets) URL.revokeObjectURL(url);
+  });
+
   it("preserves EPUB table column and column group spans", async () => {
     const archive = new JSZip()
       .file(
