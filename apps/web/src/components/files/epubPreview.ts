@@ -615,7 +615,7 @@ export async function openEpub(archive: JSZip) {
       const overlayId = item["media-overlay"]?.trim();
       const overlay = overlayId ? manifest.get(overlayId) : undefined;
       const narrationPath =
-        overlay?.["media-type"]?.trim().toLowerCase() === "application/smil+xml"
+        overlay?.["media-type"] === "application/smil+xml"
           ? localPath(archive, rootfile, overlay.href ?? "")
           : null;
       spineSources.set(id, { path, mime, narrationPath });
@@ -753,9 +753,8 @@ export async function openEpub(archive: JSZip) {
       if (!isPreviewError(cause)) throw cause;
     }
   }
-  const uniqueId = pkg?.attrs["unique-identifier"]?.trim();
   const identifier = find(packageRoot, "identifier").find(
-    (node) => node.attrs.id?.trim() === uniqueId,
+    (node) => node.attrs.id === pkg?.attrs["unique-identifier"],
   );
   // DC elements use an expanded namespace in the shared XML parser.
   const dcIdentifier =
@@ -763,7 +762,7 @@ export async function openEpub(archive: JSZip) {
     find(pkg, "metadata")[0]?.children.find(
       (node) =>
         node.name === "{http://purl.org/dc/elements/1.1/}identifier" &&
-        node.attrs.id?.trim() === uniqueId,
+        node.attrs.id === pkg.attrs["unique-identifier"],
     );
   const id = identifier ?? dcIdentifier;
   const bookId = id ? text(id).replace(/[\t\n\r ]/g, "") : "";
