@@ -4,38 +4,39 @@ export type CloneProtocol = "ssh" | "https";
 
 const SCP_LIKE_URL = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^:/\s[\]]+):(?!\/\/)(.+)$/;
 // Userinfo may contain `@`; the last one before the first slash separates the host.
-const SSH_URL = /^ssh:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/;
-const HTTPS_URL = /^https?:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/;
+const SSH_URL = /^ssh:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(?::(\d+))?\/(.+)$/;
+const HTTPS_URL = /^https?:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(?::(\d+))?\/(.+)$/;
 
-// GitHub.com and GitLab.com serve SSH on port 443 from these hosts, so HTTPS fails there.
-const SSH_ONLY_HOSTS = new Map([
+// GitHub.com, GitLab.com, and Bitbucket Cloud serve SSH on port 443 from these hosts, so HTTPS fails there.
+const SSH_443_HOSTS = new Map([
   ["ssh.github.com", "github.com"],
   ["altssh.gitlab.com", "gitlab.com"],
+  ["altssh.bitbucket.org", "bitbucket.org"],
 ]);
 
 function parseCloneUrl(url: string): {
   protocol: CloneProtocol;
   host: string;
+  port: string | null;
   path: string;
-  customPort: boolean;
   scp: boolean;
 } | null {
   const trimmed = url.trim();
   if (isWindowsDrivePath(trimmed)) return null;
   const ssh = SSH_URL.exec(trimmed);
   if (ssh)
-    return { protocol: "ssh", host: ssh[1]!, path: ssh[3]!, customPort: !!ssh[2], scp: false };
+    return { protocol: "ssh", host: ssh[1]!, port: ssh[2] ?? null, path: ssh[3]!, scp: false };
   const https = HTTPS_URL.exec(trimmed);
   if (https)
     return {
       protocol: "https",
       host: https[1]!,
+      port: https[2] ?? null,
       path: https[3]!,
-      customPort: !!https[2],
       scp: false,
     };
   const scp = SCP_LIKE_URL.exec(trimmed);
-  if (scp) return { protocol: "ssh", host: scp[1]!, path: scp[2]!, customPort: false, scp: true };
+  if (scp) return { protocol: "ssh", host: scp[1]!, port: null, path: scp[2]!, scp: true };
   return null;
 }
 
@@ -81,16 +82,20 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
   const parsed = parseCloneUrl(url);
   if (!parsed) return null;
   if (parsed.protocol === protocol) return url.trim();
-  if (parsed.customPort || (parsed.scp && parsed.path.startsWith("/"))) return null;
+  const normalizedHost = parsed.host.toLowerCase();
+  const isKnownSsh443Port =
+    parsed.protocol === "ssh" && parsed.port === "443" && SSH_443_HOSTS.has(normalizedHost);
+  if ((parsed.port !== null && !isKnownSsh443Port) || (parsed.scp && parsed.path.startsWith("/")))
+    return null;
   // SCP treats a raw URL query or fragment as part of the host or repository path.
   if (parsed.protocol === "https" && /[?#]/.test(url)) return null;
   // Azure's transports use different hosts and put the repository marker in
   // different positions; changing only the scheme produces an invalid clone URL.
-  if (parsed.protocol === "ssh" && parsed.host.toLowerCase() === "ssh.dev.azure.com") {
+  if (parsed.protocol === "ssh" && normalizedHost === "ssh.dev.azure.com") {
     const azure = /^v3\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)\/*$/.exec(parsed.path);
     return azure ? `https://dev.azure.com/${azure[1]}/${azure[2]}/_git/${azure[3]}` : null;
   }
-  if (parsed.protocol === "https" && parsed.host.toLowerCase() === "dev.azure.com") {
+  if (parsed.protocol === "https" && normalizedHost === "dev.azure.com") {
     const azure = /^([^/?#]+)\/(?:([^/?#]+)\/)?_git\/([^/?#]+)\/*$/.exec(parsed.path);
     return azure
       ? `git@ssh.dev.azure.com:v3/${azure[1]}/${azure[2] ?? azure[3]}/${azure[3]}`
@@ -98,7 +103,7 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
   }
   // Legacy organizations: `{org}@vs-ssh.visualstudio.com:v3/{org}/{project}/{repo}` over SSH,
   // `https://{org}.visualstudio.com/[DefaultCollection/][{project}/]_git/{repo}` over HTTPS.
-  if (parsed.protocol === "ssh" && parsed.host.toLowerCase() === "vs-ssh.visualstudio.com") {
+  if (parsed.protocol === "ssh" && normalizedHost === "vs-ssh.visualstudio.com") {
     const azure = /^v3\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)\/*$/.exec(parsed.path);
     return azure ? `https://${azure[1]}.visualstudio.com/${azure[2]}/_git/${azure[3]}` : null;
   }
@@ -118,7 +123,7 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
       ? "ssh.bitbucket.org"
       : "bitbucket.org"
     : protocol === "https"
-      ? (SSH_ONLY_HOSTS.get(parsed.host.toLowerCase()) ?? parsed.host)
+      ? (SSH_443_HOSTS.get(normalizedHost) ?? parsed.host)
       : parsed.host;
   // SCP paths are literal; URI paths use percent escapes.
   try {
