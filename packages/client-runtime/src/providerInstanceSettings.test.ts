@@ -2,13 +2,15 @@ import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerSettings } from "@t3tools/contracts/settings";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildProviderInstanceOverridePatch,
   managedInstanceLocks,
   planClaudeAccount,
+  planProviderInstanceUpdate,
   canWriteProviderOverride,
   resolveProviderInstanceEnablement,
   resolveRemoteOperateAccess,
@@ -198,4 +200,53 @@ describe("planClaudeAccount", () => {
     expect(plan("", "~/.claude-willy")).toHaveProperty("error");
     expect(plan("Willy", " ")).toHaveProperty("error");
   });
+});
+
+describe("planProviderInstanceUpdate", () => {
+  const providers = ["codex", "claudeAgent"].map((id) => ({
+    instanceId: ProviderInstanceId.make(id),
+    driver: ProviderDriverKind.make(id),
+    enabled: true,
+    installed: true,
+    supportsTextGeneration: true,
+    version: null,
+    status: "ready" as const,
+    auth: { status: "authenticated" as const },
+    checkedAt: "2026-12-01T00:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  }));
+  const instanceId = ProviderInstanceId.make("titles");
+  const selection = { instanceId, model: "writer" };
+  const settings: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    textGenerators: {
+      [instanceId]: {
+        enabled: true,
+        kind: "openaiCompatible",
+        baseUrl: "https://example.com/v1",
+        apiKey: "",
+      },
+    },
+    textGenerationModelSelection: selection,
+  };
+
+  it.each(["codex", "claudeAgent"])(
+    "keeps the standalone title generator when disabling %s",
+    (id) => {
+      const { driver, instanceId } = providers.find((provider) => provider.instanceId === id)!;
+      const { patch } = planProviderInstanceUpdate({
+        settings,
+        providers,
+        instanceId,
+        previous: { driver, enabled: true },
+        next: { driver, enabled: false },
+        canWriteSettings: true,
+      });
+      expect(applyServerSettingsPatch(settings, patch).textGenerationModelSelection).toEqual(
+        selection,
+      );
+    },
+  );
 });
