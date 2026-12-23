@@ -24,6 +24,7 @@ import {
   requiredScopesForServerSettingsPatch,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
+  textGeneratorForSelection,
   type ProjectSettingsOverrides,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -536,7 +537,7 @@ type ProviderInstanceUpsert = Extract<ProviderInstanceMutation, { readonly opera
 
 /** The write that saves `next`. Turning off the text generation provider also resets that choice. */
 export function planProviderInstanceUpdate(input: {
-  readonly settings: Pick<ServerSettings, "textGenerationModelSelection">;
+  readonly settings: Pick<ServerSettings, "textGenerationModelSelection" | "textGenerators">;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly instanceId: ProviderInstanceId;
   readonly previous: ProviderInstanceConfig;
@@ -547,12 +548,18 @@ export function planProviderInstanceUpdate(input: {
   readonly providerInstanceMutation: ProviderInstanceUpsert;
 } {
   const { settings, providers, instanceId, previous, next } = input;
+  const selectedId = settings.textGenerationModelSelection.instanceId;
   const resetsTextGeneration =
     input.canWriteSettings &&
     next.enabled === false &&
     resolveProviderInstanceEnabled(previous) &&
-    resolveTextGenerationProvider(settings.textGenerationModelSelection.instanceId, providers)
-      ?.instanceId === instanceId;
+    textGeneratorForSelection(settings, selectedId) === undefined &&
+    resolveTextGenerationProvider(
+      selectedId,
+      providers.filter(
+        (provider) => textGeneratorForSelection(settings, provider.instanceId) === undefined,
+      ),
+    )?.instanceId === instanceId;
   return {
     patch: resetsTextGeneration
       ? { textGenerationModelSelection: DEFAULT_SERVER_SETTINGS.textGenerationModelSelection }
