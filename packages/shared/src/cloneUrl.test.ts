@@ -102,6 +102,19 @@ describe("cloneUrlForProtocol", () => {
     ).toBe("https://Fabrikam.visualstudio.com/Project1/_git/fab_repo");
   });
 
+  it.each(["ssh://git@ssh.github.com/org/repo.git", "ssh://git@ssh.github.com:443/org/repo.git"])(
+    "offers GitHub HTTPS for %s",
+    (url) => {
+      expect(cloneUrlForProtocol(url, "https")).toBe("https://github.com/org/repo.git");
+    },
+  );
+
+  it("rejects custom ports outside known SSH-over-443 hosts", () => {
+    expect(cloneUrlForProtocol("ssh://git@ssh.github.com:2222/org/repo.git", "https")).toBeNull();
+    expect(cloneUrlForProtocol("ssh://git@github.com:443/org/repo.git", "https")).toBeNull();
+    expect(cloneUrlForProtocol("https://ssh.github.com:443/org/repo.git", "ssh")).toBeNull();
+  });
+
   it("switches Bitbucket Cloud between its SSH and HTTPS hosts", () => {
     expect(cloneUrlForProtocol("https://bitbucket.org/workspace/repo.git", "ssh")).toBe(
       "git@ssh.bitbucket.org:workspace/repo.git",
