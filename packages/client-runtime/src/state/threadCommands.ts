@@ -61,6 +61,7 @@ import {
   setThreadInteractionMode,
   setThreadRuntimeMode,
   assignThreadCaptain,
+  setCaptainIdentity,
   setThreadCaptain,
   setThreadGroup,
   setThreadToolOverrides,
@@ -355,6 +356,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     unlinkIssue: threadCommand("unlink-issue", unlinkThreadIssue),
     setGroup: threadCommand("set-group", setThreadGroup),
     setCaptain: threadCommand("set-captain", setThreadCaptain),
+    setCaptainIdentity: threadCommand("set-captain-identity", setCaptainIdentity),
     assignCaptain: threadCommand("assign-captain", assignThreadCaptain),
     setRuntimeMode: threadCommand("set-runtime-mode", setThreadRuntimeMode),
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
@@ -579,6 +581,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     ),
     markUnread: early(commands.markUnread, () => ThreadShellUpdates.markUnread),
     setGroup: early(commands.setGroup, ThreadShellUpdates.setGroup),
+    setCaptainIdentity: optimistic.wrap(
+      commands.setCaptainIdentity,
+      ThreadShellUpdates.setCaptainIdentity,
+    ),
     archive: early(commands.archive, () => ThreadShellUpdates.archive),
     delete: early(commands.delete, ThreadShellUpdates.remove),
   };

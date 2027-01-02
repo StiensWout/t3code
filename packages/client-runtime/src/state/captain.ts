@@ -54,6 +54,14 @@ export const captainMenuState = (
       ? false
       : undefined;
 
+/**
+ * The name a captain shows on its card and header: its custom display name when the user set one,
+ * otherwise the thread title. Ordinary threads always show their title.
+ */
+export const captainDisplayName = (
+  thread: Pick<OrchestrationV2ThreadShell, "title" | "captain">,
+): string => thread.captain?.name ?? thread.title;
+
 export type ListedCaptain = Pick<EnvironmentThreadShell, "environmentId" | "id" | "title">;
 
 type MovableThread = Pick<

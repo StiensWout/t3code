@@ -25,6 +25,8 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
   OrchestrationV2DispatchCommandError,
+  type CaptainName,
+  type CaptainPersona,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
@@ -191,6 +193,13 @@ export interface SetThreadGroupInput extends ThreadCommandInput {
 
 export interface SetThreadCaptainInput extends ThreadCommandInput {
   readonly captain: boolean;
+}
+
+export interface SetCaptainIdentityInput extends ThreadCommandInput {
+  /** A field left null clears it. */
+  readonly name: CaptainName | null;
+  readonly icon: ProjectIconOverride | null;
+  readonly persona: CaptainPersona | null;
 }
 
 export interface AssignThreadCaptainInput extends ThreadCommandInput {
@@ -1000,6 +1009,19 @@ export const setThreadCaptain = Effect.fn("EnvironmentCommands.setThreadCaptain"
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     captain: input.captain,
+  });
+});
+
+export const setCaptainIdentity = Effect.fn("EnvironmentCommands.setCaptainIdentity")(function* (
+  input: SetCaptainIdentityInput,
+) {
+  return yield* dispatch({
+    type: "thread.captain.identity.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    name: input.name,
+    icon: input.icon,
+    persona: input.persona,
   });
 });
 

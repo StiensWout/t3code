@@ -6,6 +6,7 @@ import type {
   PinThreadInput,
   ReorderActiveThreadInput,
   ReorderPinnedThreadInput,
+  SetCaptainIdentityInput,
   SetThreadAutoSettleInput,
   SetThreadGroupInput,
   SnoozeThreadInput,
@@ -151,6 +152,23 @@ export const markUnread: ThreadShellUpdate = (thread, now) => {
 export const setGroup =
   (input: Pick<SetThreadGroupInput, "group">): ThreadShellUpdate =>
   (thread) => ({ ...thread, group: input.group });
+
+// Identity only changes a captain: a thread that lost the role before the reply keeps none.
+export const setCaptainIdentity =
+  (input: Pick<SetCaptainIdentityInput, "name" | "icon" | "persona">): ThreadShellUpdate =>
+  (thread) =>
+    thread.captain == null
+      ? thread
+      : {
+          ...thread,
+          captain: {
+            promotedAt: thread.captain.promotedAt,
+            ...(thread.captain.status === undefined ? {} : { status: thread.captain.status }),
+            ...(input.name === null ? {} : { name: input.name }),
+            ...(input.icon === null ? {} : { icon: input.icon }),
+            ...(input.persona === null ? {} : { persona: input.persona }),
+          },
+        };
 
 // Lists leave archived rows out. Until accepted, a thread with tasks at work stays: the server
 // refuses it.

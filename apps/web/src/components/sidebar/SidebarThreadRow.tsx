@@ -90,6 +90,7 @@ import {
 import {
   captainCounts,
   captainCountsText,
+  captainDisplayName,
   captainRowLine,
   captainRowStatus,
   captainWork,
@@ -156,7 +157,7 @@ import {
   type SnoozePreset,
 } from "../Sidebar.snooze";
 import { useQuietThreadShell } from "../../state/entities";
-import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { ProjectFavicon, type ProjectFaviconProject, ThreadGroupIcon } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -1540,6 +1541,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  // A captain shows its own name and icon on its card; other rows keep the thread title.
+  const titleText = isCaptainCard ? captainDisplayName(thread) : thread.title;
+  const captainIcon =
+    isCaptainCard && thread.captain?.icon ? (
+      <ThreadGroupIcon
+        icon={thread.captain.icon}
+        className="mr-1.5 inline-block size-3.5 shrink-0 align-[-2px]"
+      />
+    ) : null;
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1587,11 +1597,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       : "text-secondary-label/70",
               ),
       )}
-      dir={textDirection(thread.title)}
+      dir={textDirection(titleText)}
     >
-      {thread.title}
+      {captainIcon}
+      {titleText}
       {isRegeneratingTitle ? (
-        <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
+        <ActivityShimmerOverlay className="truncate">{titleText}</ActivityShimmerOverlay>
       ) : null}
     </span>
   );

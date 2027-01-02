@@ -627,6 +627,17 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+/** A display name the user gives a captain, shown in place of the thread title on its surfaces. */
+export const CaptainName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(80),
+  Schema.isPattern(/^[^\p{Cc}]+$/u),
+);
+export type CaptainName = typeof CaptainName.Type;
+
+/** A short persona/blurb the user writes for a captain. */
+export const CaptainPersona = TrimmedNonEmptyString.check(Schema.isMaxLength(280));
+export type CaptainPersona = typeof CaptainPersona.Type;
+
 /**
  * Labs "T3 Captains": this thread delegates its work and speaks to the user only through
  * `message_user`. Clients hide what it writes and does from `promotedAt` on.
@@ -635,6 +646,12 @@ export const ThreadCaptain = Schema.Struct({
   promotedAt: IsoDateTime,
   /** Where its work stands, in its own words, for its card in the thread lists. */
   status: Schema.optional(TrimmedNonEmptyString),
+  /** A display name the user gives the captain, shown in place of the thread title on its card and header. */
+  name: Schema.optional(CaptainName),
+  /** A custom icon the user picks for the captain, reusing the project and group icon system. */
+  icon: Schema.optional(ProjectIconOverride),
+  /** A short persona/blurb the user writes to give the captain a personality. */
+  persona: Schema.optional(CaptainPersona),
 });
 export type ThreadCaptain = typeof ThreadCaptain.Type;
 
@@ -4012,6 +4029,19 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     captain: Schema.Boolean,
+  }),
+  Schema.Struct({
+    /**
+     * Sets a captain's identity: a display name, icon, and persona the user gives it. Null on a
+     * field clears it. Refused on a thread that is not a captain. Organization, not activity: it
+     * starts no turn and does not wake or move the thread.
+     */
+    type: Schema.Literal("thread.captain.identity.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    name: Schema.NullOr(CaptainName),
+    icon: Schema.NullOr(ProjectIconOverride),
+    persona: Schema.NullOr(CaptainPersona),
   }),
   Schema.Struct({
     /**

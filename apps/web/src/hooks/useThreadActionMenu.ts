@@ -1,3 +1,4 @@
+import { openCaptainIdentityDialog } from "../components/CaptainIdentityDialog";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -300,6 +301,9 @@ export function useThreadActionMenu(input: {
         case "make-captain":
         case "end-captain":
           void setThreadCaptain(threadRef, action === "make-captain");
+          return;
+        case "edit-captain-identity":
+          openCaptainIdentityDialog(thread);
           return;
         case "leave-captain":
           if (runBy !== null) void moveToCaptain([threadRef], { from: runBy });

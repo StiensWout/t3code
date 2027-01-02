@@ -26,6 +26,7 @@ export type ThreadActionMenuId =
   | GroupMenuId
   | "make-captain"
   | "end-captain"
+  | "edit-captain-identity"
   | CaptainMoveMenuId
   | "rename"
   | "regenerate-title"
@@ -253,6 +254,15 @@ function captainMenuItems(
             id: "leave-captain" as const,
             label: resolve(msg("Remove from captain")),
             icon: "ship-wheel",
+          },
+        ]
+      : []),
+    ...(state.captain === true
+      ? [
+          {
+            id: "edit-captain-identity" as const,
+            label: resolve(msg("Edit captain identity")),
+            icon: "id-card",
           },
         ]
       : []),

@@ -33,14 +33,14 @@ import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { useProjects } from "../../state/entities";
 import { useProjectIconFallbacks } from "../../state/projects";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { ProjectFavicon } from "../ProjectFavicon";
+import { ProjectFavicon, ThreadGroupIcon } from "../ProjectFavicon";
 import {
   WorkspaceBreadcrumb,
   WorkspaceBreadcrumbItem,
@@ -74,6 +74,16 @@ interface ChatHeaderProps {
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+}
+
+/** The header tooltip: a captain's name, and its persona underneath when the user wrote one. */
+function CaptainTitleTooltip({ title, persona }: { title: string; persona: string | undefined }) {
+  return (
+    <div className="max-w-xs" dir={textDirection(title)}>
+      <div>{title}</div>
+      {persona ? <div className="mt-0.5 text-muted-foreground">{persona}</div> : null}
+    </div>
+  );
 }
 
 function resolveRenameCommit(input: {
@@ -117,6 +127,15 @@ export const ChatHeader = memo(function ChatHeader({
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  // A captain shows its own name, icon, and persona here; other threads keep the title untouched.
+  const activeCaptain = useAtomValue(
+    environmentThreadShells.threadShellAtom(activeThreadRef),
+    (shell) => shell?.captain ?? null,
+  );
+  const headerTitle = activeCaptain?.name ?? activeThreadTitle;
+  const captainIcon = activeCaptain?.icon ? (
+    <ThreadGroupIcon icon={activeCaptain.icon} className="size-4 shrink-0" />
+  ) : null;
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -434,17 +453,18 @@ export const ChatHeader = memo(function ChatHeader({
                 <button
                   ref={titleButtonRef}
                   type="button"
-                  aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
+                  aria-label={gt`Thread actions for ${{ title: headerTitle }}`}
                   aria-haspopup="menu"
                   onClick={openMenuFromTitle}
                   onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
                   className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 />
               }
-              label={<div dir={textDirection(activeThreadTitle)}>{activeThreadTitle}</div>}
+              label={<CaptainTitleTooltip title={headerTitle} persona={activeCaptain?.persona} />}
             >
-              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+              {captainIcon}
+              <h2 className="min-w-0" dir={textDirection(headerTitle)}>
+                <WorkspaceBreadcrumbText>{headerTitle}</WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
                 aria-hidden

@@ -1037,6 +1037,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.tag.set":
     case "thread.group.set":
     case "thread.captain.set":
+    case "thread.captain.identity.set":
     case "thread.captain.assign":
     case "thread.tool-overrides.set":
     case "thread.visit":
@@ -6266,6 +6267,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.tag.set"
           | "thread.group.set"
           | "thread.captain.set"
+          | "thread.captain.identity.set"
           | "thread.tool-overrides.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
@@ -6422,6 +6424,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       if (sameThreadGroup(command.group, thread.group)) return;
+    }
+    if (command.type === "thread.captain.identity.set") {
+      if (thread.captain == null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This thread is not a captain.",
+        });
+      }
+      if (
+        command.icon?.kind === "monogram" &&
+        countProjectMonogramGraphemes(command.icon.text, graphemeSegmenter()) > 2
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Captain monograms must contain at most two characters.",
+        });
+      }
     }
     if (
       command.type === "thread.metadata.update" &&
@@ -7270,6 +7291,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             captainEndedAt: command.captain ? null : DateTime.formatIso(now),
             updatedAt: now,
           };
+        case "thread.captain.identity.set":
+          // The guard above rejects a thread without a captain, so this keeps its promotion and status.
+          return thread.captain == null
+            ? thread
+            : {
+                ...thread,
+                captain: {
+                  promotedAt: thread.captain.promotedAt,
+                  ...(thread.captain.status === undefined ? {} : { status: thread.captain.status }),
+                  ...(command.name === null ? {} : { name: command.name }),
+                  ...(command.icon === null ? {} : { icon: command.icon }),
+                  ...(command.persona === null ? {} : { persona: command.persona }),
+                },
+              };
         case "thread.group.set":
           return groupSnoozedUntil === null
             ? { ...thread, group: command.group }
@@ -7841,6 +7876,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         // Like a tag, a group is organization and not activity. Older clients decode this event.
         case "thread.group.set":
+        // A captain's identity is organization too: it neither moves the thread nor wakes it.
+        case "thread.captain.identity.set":
           return "thread.tags-updated" as const;
         case "thread.captain.set":
         case "thread.tool-overrides.set":
@@ -22303,6 +22340,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.active.reorder":
       case "thread.tag.set":
       case "thread.group.set":
+      case "thread.captain.identity.set":
       case "thread.tool-overrides.set":
       case "thread.mark-unread":
       case "thread.pull-request.merge-settlement":
